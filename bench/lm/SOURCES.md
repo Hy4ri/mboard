@@ -190,3 +190,27 @@ To reproduce the adjustment against the unadjusted shipped asset:
 git show 94ecbec:app/src/main/assets/jordanian_next.tsv > /tmp/jordanian-next-original.tsv
 python3 bench/lm/adjust_dialect_support.py /tmp/jordanian-next-original.tsv app/src/main/assets/jordanian_next.tsv
 ```
+
+### Spanish frequency, n-gram, and MRK2 neural LM assets
+
+- Source: `https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/es.txt.gz` (OpenSubtitles2018 via OPUS, CC BY-SA 4.0).
+- Training byte ranges: `[0, 125000000)` and `[150000000, 325000000)` (disjoint from the held-out `[125000000, 150000000)` slice used for `bench/data/es_subs.txt`; all `bench/data/*.txt` evaluation lines excluded verbatim).
+- Cleaning: non-Spanish diacritics (`çãõâêîôûàèìòù`), English-stopword lines, ALL-CAPS lines, bracketed notes, and dialogue dashes are dropped before counting.
+- Neural LM (`rerank_es.bin`): MRK2 int8 4-word Residual FFN (`vocab=32000`, `subwords=8192`, `dim=128`, `hidden=256`, `epochs=2`, `lr=0.025`, `seed=57485`) trained on 350,000 sentences streamed strictly inside `[0, 125000000)`.
+- Shipped asset counts and SHA-256 hashes:
+  - `words_es.tsv` (59,814 rows): `1a5a0c9be2a9cb76c04ce47f960622571b7466f5825d8dc833d5b5c382707a16`
+  - `next_es.tsv` (60,000 rows, width 12): `d6d1677b8155f3340e8621fa7809a2ee69e27ba427bf44fd5ba87e33bb8769b0`
+  - `context_es.tsv` (200,000 rows, width 12): `0117bc25ebca230196e05964d5038139322ee0df46961f96ac8a12d894ff80c3`
+  - `rerank_es.bin` (5,972,096 bytes): `5e9eb71f594a4d2e17b3dbb1f2d898d0d4578bae4e726d2250562c6afb84f2b8`
+
+Reproduce Spanish assets (from the repo root):
+
+```sh
+python3 -I bench/lm/build_ngrams.py --lang es \
+  --url https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/es.txt.gz \
+  --ranges 0:125000000,150000000:325000000 --out-dir bench/lm/out_es
+python3 -I bench/lm/make_assets.py --only-spanish --es-source bench/lm/out_es
+nix develop -c python3 -I bench/lm/train_lm.py --arch ffn --langs es \
+  --es-tables bench/lm/out_es --out bench/lm/out_lm_es
+cp bench/lm/out_lm_es/rerank_es.bin app/src/main/assets/rerank_es.bin
+```
