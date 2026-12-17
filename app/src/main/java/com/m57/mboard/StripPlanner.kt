@@ -349,21 +349,38 @@ class StripPlanner(
             )
         }
         val editingInside = context.editingInside
+        val userKnowsTyped = userKnows(typed, policy)
+        val allowAutoCorrect =
+            policy.autoCorrect && typed !in rejectedCorrections && !policy.password && !userKnowsTyped &&
+                !(policy.language.cased && typed.first().isUpperCase() && !context.sentenceStart && typed != "i")
+        val touches = policy.touchesFor(context)
+        val evidence = if (touches.isEmpty()) null else TouchCorrectionEvidence(touches)
+        val evaluation =
+            words.evaluateWord(
+                typed = typed,
+                context = context.contextWords,
+                language = policy.language,
+                dialectOn = policy.dialect,
+                allowAutoCorrect = allowAutoCorrect,
+                userKnowsTyped = userKnowsTyped,
+                learnedNext = learnedNext(context.contextWords, policy),
+                userWords = if (!policy.useLearnedHistory) emptyMap() else userWords.completions(typed, policy.language),
+                evidence = evidence,
+                allowLikelyIntended = policy.autoCorrect && !userKnowsTyped,
+            )
         // Space only auto-corrects at a word's end, so inside a word the correction is offered, not highlighted.
-        val autoCorrection = autoCorrection(typed, context.sentenceStart, context.contextWords, policy, policy.touchesFor(context))
+        val rawCorrection = evaluation.autoCorrection?.let { matchCase(it, typed, policy) }
+        val autoCorrection =
+            rawCorrection?.takeIf { it != typed && !userRejects(typed, it, policy) }
         val hint =
-            if (autoCorrection == null && policy.autoCorrect && !userKnows(typed, policy)) {
-                words.likelyIntended(typed, policy.language)?.let { matchCase(it, typed, policy) }
+            if (autoCorrection == null && policy.autoCorrect && !userKnowsTyped) {
+                (evaluation.likelyIntended ?: if (evaluation.autoCorrection != null) words.likelyIntended(typed, policy.language) else null)
+                    ?.let { matchCase(it, typed, policy) }
             } else {
                 null
             }
         // Space missed between two words ("fixxit" → "fix it"): a suggestion only, never applied on space.
-        val splitHint =
-            if (!userKnows(typed, policy)) {
-                words.splitSuggestion(typed, policy.language, context.contextWords, policy.dialect)
-            } else {
-                null
-            }
+        val splitHint = evaluation.split
         // A saved phrase starting with the typed word follows the correction; tapping it replaces the word.
         val phrase =
             if (policy.password || !policy.useLearnedHistory || typed.length < 2) {
@@ -372,16 +389,7 @@ class StripPlanner(
                 readPhrases().firstOrNull { it.length > typed.length && it.startsWith(typed, ignoreCase = true) }
             }
         // Learned words are ranked with the dictionary by how likely they are here.
-        val ranked =
-            words
-                .rank(
-                    typed,
-                    context.contextWords,
-                    policy.language,
-                    policy.dialect,
-                    learnedNext(context.contextWords, policy),
-                    if (!policy.useLearnedHistory) emptyMap() else userWords.completions(typed, policy.language),
-                ).map { matchCase(it, typed, policy) }
+        val ranked = evaluation.ranked.map { matchCase(it, typed, policy) }
         // A split leads only when no one-word typo candidate (fuzzy, two-edit, rule) is ranked, or the pair is very common.
         val split = splitHint?.text?.let { matchCase(it, typed, policy) }
         val oneWordTypo = ranked.any { !it.startsWith(typed, ignoreCase = true) }

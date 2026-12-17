@@ -22,7 +22,7 @@ class EnglishMisspellRules private constructor(
      * (lower is better). Original word is discarded; deduplicated by minimum cost.
      */
     fun candidates(word: String): Map<String, Double> {
-        if (word.length !in 5..32 || rules.isEmpty()) return emptyMap()
+        if (word.length !in 4..32 || rules.isEmpty()) return emptyMap()
 
         val results = HashMap<String, Double>()
 
@@ -37,7 +37,7 @@ class EnglishMisspellRules private constructor(
                     val idx = current.indexOf(rule.pattern, searchStart)
                     if (idx < 0) break
                     val rewritten = current.substring(0, idx) + rule.replacement + current.substring(idx + rule.pattern.length)
-                    if (rewritten.length in 5..32 && rewritten != current) {
+                    if (rewritten.length in 4..32 && rewritten != current) {
                         onCandidate(rewritten, baseCost + rule.cost)
                     }
                     searchStart = idx + 1

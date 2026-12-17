@@ -107,22 +107,30 @@ Limitations:
 - Retained-count aggregation uses existing training intermediates, not a full corpus retrain. No evaluation sentences or follower counts are ingested. Key-frequency guards use the unchanged bundled lexicon; its Jordanian vocabulary still includes full-Shami spelling coverage. These are tuning replays, not blind unseen-language evidence.
 
 
-## Tiny neural reranker (card 299)
+## Scaled mmap neural LM and expanded continuations (MRK2, card #1235)
 
-`train_reranker.py` and `TrainReranker.java` train tied-embedding, two-word-context
-feed-forward scorers from the training-only `unigram_`, `next_`, and `context_`
-count intermediates above. English/Arabic use the documented excluded subtitle
-windows and evaluation-line exclusions. Jordanian uses `out_jo_split` only, never
-full-Shami `out_jo`. No benchmark text is a training input. The model derivations
-retain the source attribution and data-license terms above; they have no new
-corpus license. The three quantized binary models are bundled in the app; together they occupy
-1,846,000 bytes. They score only existing next-word and one-letter completion candidates.
+`train_lm.py` and `TrainLM.java` train 4-word-context Residual FFN scorers with
+8,192 hashed char-trigram/affix OOV subword buckets (`D = 128`, `H = 256`,
+`V = 32,000` EN/AR, `V = 20,000` JO) directly from sentence streams inside the
+documented OpenSubtitles2018 training windows (`[0, 125M)`) and Jordanian split
+training files (`jo_shami_train.txt`, `jo_sister_train.txt`, `jo_train_*.txt`),
+applying `build_ngrams.py`'s exact subtitle junk filter and `bench/data/`
+benchmark-line exclusions. No benchmark text is a training input.
 
-See `reranker_manifest.json` for fixed-seed training and the input/output SHA-256 manifest.
-The accepted feature is ON by default in the app and desktop bench. The first
-candidate lost manual typo targets; the final candidate limits neural completion
-scoring to one-letter prefixes and preserves every measured typo row. Small old-set
-prediction declines (at most 0.07 percentage points) were accepted by the lead.
+The three 64-byte-aligned `MRK2` int8 binaries occupy 16,296,512 bytes total
+(`rerank_en.bin` 5.95 MB, `rerank_ar.bin` 6.06 MB, `rerank_jo.bin` 4.29 MB) and
+are packaged uncompressed (`noCompress.add("bin")`) for zero-copy `MappedByteBuffer`
+loading via `AssetManager.openFd()`. Alongside them, `next_{en,ar}.tsv` (60,000
+rows x width 12) and `context_{en,ar}.tsv` (200,000 rows x width 12) are built
+from the same verified `out_en`/`out_ar` training intermediates (total bundled
+assets ~75.9 MB, within the 100 MB budget).
+
+See `reranker_manifest.json` for fixed-seed training and the input/output SHA-256
+manifest, and `bench/reports/lm-scale-audit.md` for the Variant A/B/C audit.
+Stage-calibrated defaults (`predictWeight=0.18`, `completeWeight=0.25`,
+`correctionWeight=0.15`) cover next-word prediction, exact-prefix completions of
+all lengths (keeping fuzzy/typo pools isolated), real-word confusions, missed-space
+splits, and bounded (+/- 0.8 log-unit) tie-breaking for eligible lexical readings.
 For a diagnostic OFF comparison, use `JAVA_OPTS=-Dmboard.neural=false` with the
 bench runner, or `JAVA_TOOL_OPTIONS=-Dmboard.neural=false` with `suggest.sh`.
 

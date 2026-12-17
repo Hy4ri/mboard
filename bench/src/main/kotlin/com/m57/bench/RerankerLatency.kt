@@ -1,14 +1,16 @@
 package com.m57.bench
 
 import com.m57.mboard.NeuralReranker
-import java.io.DataInputStream
 import java.io.File
 
 /** Standalone warmed desktop inference probe, not Android main-thread timing. */
 fun main(args: Array<String>) {
     val assets = File(args.firstOrNull() ?: "../app/src/main/assets")
     for (language in listOf("en", "ar", "jo")) {
-        val model = NeuralReranker.read(File(assets, "rerank_$language.bin").inputStream())
+        val file = File(assets, "rerank_$language.bin")
+        val openStart = System.nanoTime()
+        val model = NeuralReranker.readMapped(file)
+        val openMs = (System.nanoTime() - openStart) / 1e6
         val contexts =
             if (language == "en") {
                 listOf(listOf("I", "want"), listOf("in", "the"), listOf("have", "a"), emptyList())
@@ -17,12 +19,7 @@ fun main(args: Array<String>) {
             }
         // 64 known candidates, two projections per lookup. Production prediction makes at most
         // two projections (context sources + common fallback); completion makes one.
-        val candidates =
-            DataInputStream(File(assets, "rerank_$language.bin").inputStream().buffered()).use { input ->
-                repeat(4) { input.readInt() }
-                val size = input.readInt()
-                List(minOf(64, size)) { input.readUTF() }
-            }
+        val candidates = model.sampleCandidates(64)
         var checksum = 0.0
         val times = LongArray(20000)
         repeat(30000) { iteration ->
@@ -39,7 +36,7 @@ fun main(args: Array<String>) {
         }
         times.sort()
         println(
-            "$language calls=${times.size} p50_ms=${times[times.size / 2] / 1e6} p95_ms=${times[times.size * 95 / 100] / 1e6} p99_ms=${times[times.size * 99 / 100] / 1e6} checksum=$checksum",
+            "$language open_ms=$openMs calls=${times.size} p50_ms=${times[times.size / 2] / 1e6} p95_ms=${times[times.size * 95 / 100] / 1e6} p99_ms=${times[times.size * 99 / 100] / 1e6} checksum=$checksum",
         )
     }
 }

@@ -410,6 +410,88 @@ class WordSuggestions(
         ): Double
     }
 
+    data class WordEvaluation(
+        val autoCorrection: String?,
+        val likelyIntended: String?,
+        val split: Split?,
+        val ranked: List<String>,
+    )
+
+    fun evaluateWord(
+        typed: String,
+        context: List<String>,
+        language: Language,
+        dialectOn: Boolean,
+        allowAutoCorrect: Boolean,
+        userKnowsTyped: Boolean,
+        learnedNext: Map<String, Int> = emptyMap(),
+        userWords: Map<String, Int> = emptyMap(),
+        evidence: CorrectionEvidence? = null,
+        allowLikelyIntended: Boolean = allowAutoCorrect,
+    ): WordEvaluation {
+        if (closed || typed.isEmpty()) return WordEvaluation(null, null, null, emptyList())
+        val model =
+            synchronized(lock) {
+                if (states[language.code] != State.READY) return WordEvaluation(null, null, null, emptyList())
+                model(language)
+            } ?: return WordEvaluation(null, null, null, emptyList())
+        val dialect = dialectOn && language.dialect != null
+        val scorer = Scorer(model, context, language, dialect, learnedNext, userWords)
+        val neutralReading = correctionReading(typed, language, context, dialect, model, scorer, evidence = null)
+        val exactCandidates = model.dictionary.completions(typed, 8, dialect)
+        val rawSplit =
+            if (!userKnowsTyped) {
+                splitSuggestionFrom(typed, language, context, dialect, model, scorer, exactCandidates)
+            } else {
+                null
+            }
+        var splitVetoedCorrection = false
+        val autoCorrection =
+            if (allowAutoCorrect) {
+                val reading =
+                    if (evidence == null) {
+                        neutralReading
+                    } else {
+                        correctionReading(typed, language, context, dialect, model, scorer, evidence)
+                    }
+                val guarded = applyCorrectionGuards(typed, reading, language, context, model, scorer)
+                if (guarded != null && shouldVetoCorrectionForSplit(typed, guarded, rawSplit, language, scorer)) {
+                    splitVetoedCorrection = true
+                    null
+                } else {
+                    guarded
+                }
+            } else {
+                null
+            }
+        val split =
+            if (splitVetoedCorrection && rawSplit != null) {
+                Split(rawSplit.text, strong = true, stray = rawSplit.stray, score = rawSplit.score, minHalfFreq = rawSplit.minHalfFreq)
+            } else {
+                rawSplit
+            }
+        val hint =
+            if (autoCorrection == null && allowLikelyIntended && !userKnowsTyped && !splitVetoedCorrection) {
+                likelyIntendedFrom(typed, language, model.dictionary, exactCandidates)
+            } else {
+                null
+            }
+        val ranked =
+            rankFrom(
+                typed = typed,
+                context = context,
+                language = language,
+                dialect = dialect,
+                model = model,
+                scorer = scorer,
+                exactCandidates = exactCandidates,
+                userWords = userWords,
+                originalReading = neutralReading,
+                evidence = evidence,
+            )
+        return WordEvaluation(autoCorrection, hint, split, ranked)
+    }
+
     fun correction(
         word: String,
         language: Language,
@@ -418,14 +500,30 @@ class WordSuggestions(
         learned: Map<String, Int> = emptyMap(),
         evidence: CorrectionEvidence? = null,
     ): String? {
-        val reading = correctionReading(word, language, context, dialectOn, learned, evidence) ?: return null
+        if (closed) return null
         val model = model(language) ?: return null
+        val dialect = dialectOn && language.dialect != null
+        val scorer = Scorer(model, context, language, dialect, learned, emptyMap())
+        val reading = correctionReading(word, language, context, dialect, model, scorer, evidence) ?: return null
+        val guarded = applyCorrectionGuards(word, reading, language, context, model, scorer) ?: return null
+        val split = splitSuggestionFrom(word, language, context, dialect, model, scorer)
+        return if (shouldVetoCorrectionForSplit(word, guarded, split, language, scorer)) null else guarded
+    }
+
+    private fun applyCorrectionGuards(
+        word: String,
+        reading: String?,
+        language: Language,
+        context: List<String>,
+        model: Model,
+        scorer: Scorer,
+    ): String? {
+        if (reading == null) return null
         if (model.dictionary.hasCompetingReading(word, reading)) return null
-        if (language.script != Script.LATIN || context.isEmpty()) return reading
+        if (context.isEmpty()) return reading
         val key = matchKey(reading)
         // Veto the winner rather than promote a runner-up that did not earn an automatic commit.
         if (matchKey(context.last()) == key && matchKey(word) != key) {
-            val scorer = Scorer(model, context, language, dialectOn && language.dialect != null, learned, emptyMap())
             if (!scorer.correctionRepeatSupported(reading)) return null
         }
         return reading
@@ -436,29 +534,161 @@ class WordSuggestions(
         word: String,
         language: Language,
         context: List<String>,
-        dialectOn: Boolean,
-        learned: Map<String, Int>,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
         evidence: CorrectionEvidence? = null,
     ): String? {
-        if (closed) return null
-        val model = model(language) ?: return null
-        // Arabic unknown forms are often valid inflections, not typos. Keep its conservative policy.
-        if (language.script == Script.ARABIC) return model.dictionary.correction(word)
+        if (language.script == Script.ARABIC) {
+            return arabicCorrectionReading(word, context, dialect, model, scorer, evidence)
+        }
         val options = model.dictionary.latinReadings(word)
         if (options.isEmpty()) return null
-        if (options.size == 1) return options.first().word
-        val scorer = Scorer(model, context, language, dialectOn && language.dialect != null, learned, emptyMap())
-        val scores = options.map { ln(scorer.probability(it.word)) + ln(it.channelWeight) }
-        val winner = confidentCorrection(scores) ?: return null
-        // A touch may expose ambiguity, but it cannot turn an unapproved alternative into a forced replacement.
-        if (evidence != null) {
-            val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
-            if (confidentCorrection(touchScores) != winner) return null
-        }
-        return options[winner].word
+        val tier = options[0].tier
+        if (tier == WordDictionary.EditTier.EXACT_CONTRACTION) return options[0].word
+        if (tier == WordDictionary.EditTier.ONE_EDIT_ADJACENT && options.size == 1) return options[0].word
+        val lmBonus =
+            if (options.size >= 2) {
+                neuralTieBreaker(options.map { it.word }, model, context, dialect)
+            } else {
+                DoubleArray(options.size)
+            }
+        val scores =
+            options.mapIndexed { i, opt ->
+                ln(scorer.probability(opt.word, includeUserWords = false)) + ln(opt.channelWeight) + lmBonus[i]
+            }
+        val minGap =
+            when (tier) {
+                WordDictionary.EditTier.ONE_EDIT_ADJACENT -> CORRECTION_LOG_GAP
+
+                WordDictionary.EditTier.ONE_EDIT_DISTANT,
+                WordDictionary.EditTier.TWO_EDIT_RESTRICTED,
+                -> CORRECTION_LOG_GAP_DISTANT
+
+                WordDictionary.EditTier.EXACT_CONTRACTION -> 0.0
+            }
+        val minFreq =
+            when (tier) {
+                WordDictionary.EditTier.ONE_EDIT_DISTANT -> DISTANT_CORRECTION_MIN_FREQ
+                WordDictionary.EditTier.TWO_EDIT_RESTRICTED -> TWO_EDIT_CORRECTION_MIN_FREQ
+                else -> 0L
+            }
+        val neutralWinner =
+            if (options.size == 1) {
+                0
+            } else {
+                confidentCorrection(scores, minGap)
+            }
+        val chosenIndex =
+            if (evidence == null) {
+                neutralWinner
+            } else {
+                val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+                val touchWinner = if (options.size == 1) 0 else confidentCorrection(touchScores, minGap)
+                when {
+                    touchWinner == null -> {
+                        null
+                    }
+
+                    neutralWinner != null -> {
+                        if (touchWinner == neutralWinner) neutralWinner else null
+                    }
+
+                    else -> {
+                        val bestNeutral = scores.max()
+                        if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) touchWinner else null
+                    }
+                }
+            } ?: return null
+        val winner = options[chosenIndex]
+        if (minFreq > 0L && model.dictionary.frequency(winner.word) < minFreq) return null
+        if (tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED && winner.channelWeight < TWO_EDIT_MIN_WEIGHT) return null
+        return winner.word
     }
 
-    private fun confidentCorrection(scores: List<Double>): Int? {
+    /**
+     * Conservative contextual + touch Arabic/Jordanian auto-correction.
+     * Preserves every morphology/dialect guard in [WordDictionary.arabicReadings] and requires
+     * explicit context or touch support for any candidate below legacy unigram thresholds.
+     */
+    private fun arabicCorrectionReading(
+        word: String,
+        context: List<String>,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        evidence: CorrectionEvidence?,
+    ): String? {
+        val options = model.dictionary.arabicReadings(word, dialect)
+        if (options.isEmpty()) return null
+        if (options[0].tier == WordDictionary.EditTier.EXACT_CONTRACTION) return options[0].word
+        val lmBonus =
+            if (options.size >= 2) {
+                neuralTieBreaker(options.map { it.word }, model, context, dialect)
+            } else {
+                DoubleArray(options.size)
+            }
+        val scores =
+            options.mapIndexed { i, opt ->
+                ln(scorer.probability(opt.word, includeUserWords = false)) + ln(opt.channelWeight) + lmBonus[i]
+            }
+        val topIdx = scores.indices.maxByOrNull { scores[it] } ?: return null
+        val topHasContext = scorer.contextCount(options[topIdx].word) > 0L
+        val minGap = if (topHasContext) ARABIC_CONTEXT_LOG_GAP else ARABIC_CORRECTION_LOG_GAP
+        val neutralWinner =
+            if (options.size == 1) {
+                0
+            } else {
+                confidentCorrection(scores, minGap)
+            }
+        val chosenIndex =
+            if (evidence == null) {
+                neutralWinner
+            } else {
+                val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+                val touchTopIdx = touchScores.indices.maxByOrNull { touchScores[it] } ?: return null
+                val touchGap =
+                    if (scorer.contextCount(options[touchTopIdx].word) > 0L) {
+                        ARABIC_CONTEXT_LOG_GAP
+                    } else {
+                        ARABIC_CORRECTION_LOG_GAP
+                    }
+                val touchWinner = if (options.size == 1) 0 else confidentCorrection(touchScores, touchGap)
+                when {
+                    touchWinner == null -> {
+                        null
+                    }
+
+                    neutralWinner != null -> {
+                        if (touchWinner == neutralWinner) neutralWinner else null
+                    }
+
+                    else -> {
+                        val bestNeutral = scores.max()
+                        if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) touchWinner else null
+                    }
+                }
+            } ?: return null
+        val winner = options[chosenIndex]
+        if (winner.tier == WordDictionary.EditTier.ONE_EDIT_DISTANT) {
+            val hasContext = scorer.contextCount(winner.word) > 0L
+            val touchGain = evidence?.logWeight(word, winner.word) ?: 0.0
+            if (!hasContext) {
+                val freq = model.dictionary.frequency(winner.word)
+                if (word.length < 4) {
+                    if (touchGain < 0.25 || freq < 1_000L) return null
+                } else {
+                    if (touchGain < 0.20 || freq < 500L) return null
+                }
+            }
+        }
+        return winner.word
+    }
+
+    private fun confidentCorrection(
+        scores: List<Double>,
+        minGap: Double = CORRECTION_LOG_GAP,
+    ): Int? {
         var winner = 0
         var runner = Double.NEGATIVE_INFINITY
         for (i in 1 until scores.size) {
@@ -470,7 +700,7 @@ class WordSuggestions(
                 runner = score
             }
         }
-        return winner.takeIf { scores[winner] - runner >= CORRECTION_LOG_GAP }
+        return winner.takeIf { scores[winner] - runner >= minGap }
     }
 
     fun likelyIntended(
@@ -479,9 +709,18 @@ class WordSuggestions(
     ): String? {
         if (closed) return null
         val dictionary = model(language)?.dictionary ?: return null
+        return likelyIntendedFrom(word, language, dictionary)
+    }
+
+    private fun likelyIntendedFrom(
+        word: String,
+        language: Language,
+        dictionary: WordDictionary,
+        exactCandidates: List<WordDictionary.Candidate>? = null,
+    ): String? {
         val hint = dictionary.likelyIntended(word) ?: return null
         if (language.script == Script.ARABIC && word.length >= 4 &&
-            preferLiteral(word, hint, dictionary.completions(word, 8, false), language)
+            preferLiteral(word, hint, exactCandidates ?: dictionary.completions(word, 8, false), language)
         ) {
             return null
         }
@@ -492,7 +731,39 @@ class WordSuggestions(
     class Split(
         val text: String,
         val strong: Boolean,
+        val stray: Boolean = false,
+        val score: Double = Double.NEGATIVE_INFINITY,
+        val minHalfFreq: Long = 0L,
     )
+
+    private fun shouldVetoCorrectionForSplit(
+        typed: String,
+        correction: String,
+        split: Split?,
+        language: Language,
+        scorer: Scorer,
+    ): Boolean {
+        if (split == null || language.script != Script.LATIN) return false
+        val lower = typed.lowercase(Locale.ROOT)
+        if (lower in language.contractions) return false
+        // A doubled-letter typo (aare -> are, thhe -> the) is almost never a missed space.
+        if (lower.length == correction.length + 1) {
+            val corrLower = correction.lowercase(Locale.ROOT)
+            val isDoubled =
+                (0 until lower.length - 1).any { i ->
+                    lower[i] == lower[i + 1] &&
+                        lower.substring(0, i) + lower.substring(i + 1) == corrLower
+                }
+            if (isDoubled) return false
+        }
+        val correctionScore = ln(scorer.probability(correction, includeUserWords = false)) - FUZZY_COST
+        if (split.stray) return split.score >= correctionScore - SPLIT_STRAY_VETO_MARGIN
+        if (split.strong && split.score >= correctionScore - SPLIT_STRONG_VETO_MARGIN) return true
+        // When both halves are very frequent (e.g. "I hope", "a problem", "to his"), allow a wider
+        // log-prob margin since a two-word joint probability pays an extra word factor.
+        val margin = if (split.minHalfFreq >= SPLIT_COMMON_HALF) SPLIT_COMMON_VETO_MARGIN else SPLIT_VETO_MARGIN
+        return split.score >= correctionScore - margin
+    }
 
     /**
      * Suggest-only: the typed word read as two words with the space missed ("fixit", "fixxit" → "fix it").
@@ -506,46 +777,111 @@ class WordSuggestions(
     ): Split? {
         if (closed) return null
         val model = model(language) ?: return null
+        val dialect = dialectOn && language.dialect != null
+        val scorer = Scorer(model, context, language, dialect, emptyMap(), emptyMap())
+        return splitSuggestionFrom(word, language, context, dialect, model, scorer)
+    }
+
+    private fun splitSuggestionFrom(
+        word: String,
+        language: Language,
+        context: List<String>,
+        dialect: Boolean,
+        model: Model,
+        first: Scorer,
+        exactCandidates: List<WordDictionary.Candidate>? = null,
+    ): Split? {
         val readings = model.dictionary.splitReadings(word)
         if (readings.isEmpty()) return null
         // A longer real word is probably still being typed (thankyo…): leave that to completions.
-        val longer = model.dictionary.completions(word, 4, false).filter { !it.word.equals(word, ignoreCase = true) }
+        val prefixCompletions =
+            if (!dialect && exactCandidates != null) exactCandidates.take(4) else model.dictionary.completions(word, 4, false)
+        val longer = prefixCompletions.filter { !it.word.equals(word, ignoreCase = true) }
         if (longer.any { model.dictionary.frequency(it.word) >= SPLIT_PREFIX_BLOCK }) return null
         // A listed word stays a word unless it is rare (alot, thankyou); common ones (tome, manor) are not split.
         val wholeFrequency = model.dictionary.frequency(word)
         if (wholeFrequency >= SPLIT_LISTED_MAX) return null
-        // A one-word typo reading (godo → good, namme → name) wins over a split: the strip already offers it.
-        if (model.dictionary.correctionOptions(word).isNotEmpty()) return null
-        val dialect = dialectOn && language.dialect != null
-        val first = Scorer(model, context, language, dialect, emptyMap(), emptyMap())
 
         fun share(reading: WordDictionary.SplitReading): Double {
             val row = model.next[matchKey(reading.left)] ?: return 0.0
             return row.count(candidateKey(reading.right)).toDouble() / maxOf(row.total, 1L)
         }
-        // A listed (rare) whole word needs a clearly common pair. Otherwise the pair is an observed sequence, or both
-        // halves are very common words (the next-word table keeps only each word's top followers).
+        // A listed (rare) whole word needs a clearly common pair. Otherwise the pair is an observed sequence,
+        // both halves are very common words, or a non-stray pair combines a high-frequency word with an attested word.
         val listed = wholeFrequency > 0
 
         fun common(reading: WordDictionary.SplitReading) =
             minOf(model.dictionary.frequency(reading.left), model.dictionary.frequency(reading.right)) >= SPLIT_COMMON_HALF
+
+        fun attestedPair(reading: WordDictionary.SplitReading): Boolean {
+            if (reading.stray) return false
+            val lf = model.dictionary.frequency(reading.left)
+            val rf = model.dictionary.frequency(reading.right)
+            return maxOf(lf, rf) >= SPLIT_COMMON_HALF && minOf(lf, rf) >= SPLIT_ATTESTED_HALF
+        }
         val known =
             readings.filter {
                 if (listed) {
                     share(it) >= SPLIT_STRONG_SHARE && maxOf(it.left.length, it.right.length) > 2
                 } else {
                     share(it) >= SPLIT_MIN_SHARE ||
-                        common(it)
+                        common(it) ||
+                        attestedPair(it)
                 }
             }
-        val best =
-            known.maxByOrNull { reading ->
-                val l = written(reading.left, language)
-                val r = written(reading.right, language)
-                val second = Scorer(model, context + l, language, dialect, emptyMap(), emptyMap())
-                ln(first.probability(l)) + ln(second.probability(r)) - if (reading.stray) STRAY_COST else 0.0
-            } ?: return null
-        return Split("${written(best.left, language)} ${written(best.right, language)}", share(best) >= SPLIT_STRONG_SHARE)
+        val splitNeural = if (known.size >= 2) neuralFor(model, dialect) else null
+        val firstLm = splitNeural?.scorer(context)
+        val rawLm =
+            if (splitNeural != null && firstLm != null) {
+                known.map { reading ->
+                    val l = written(reading.left, language)
+                    val r = written(reading.right, language)
+                    val lLogit = firstLm(l)
+                    val rLogit = if (lLogit != null) splitNeural.scorer(context + l)(r) else null
+                    if (lLogit != null && rLogit != null) 0.5 * (lLogit + rLogit) else null
+                }
+            } else {
+                emptyList()
+            }
+        val knownLm = rawLm.filterNotNull()
+        val lmMean = if (knownLm.size >= 2) knownLm.average() else null
+        var best: WordDictionary.SplitReading? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for ((index, reading) in known.withIndex()) {
+            val l = written(reading.left, language)
+            val r = written(reading.right, language)
+            val second = Scorer(model, context + l, language, dialect, emptyMap(), emptyMap())
+            val lmDelta =
+                if (lmMean != null) {
+                    val v = rawLm[index]
+                    if (v != null) {
+                        (NeuralReranker.correctionWeight * (v - lmMean)).coerceIn(-NEURAL_SPLIT_CAP, NEURAL_SPLIT_CAP)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                }
+            val score =
+                ln(first.probability(l, includeUserWords = false, includeLearned = false)) +
+                    ln(second.probability(r, includeUserWords = false, includeLearned = false)) +
+                    lmDelta -
+                    if (reading.stray) STRAY_COST else SPLIT_COST
+            if (score > bestScore) {
+                bestScore = score
+                best = reading
+            }
+        }
+        val chosen = best ?: return null
+        val isStrong = share(chosen) >= SPLIT_STRONG_SHARE
+        val minHalfFreq = minOf(model.dictionary.frequency(chosen.left), model.dictionary.frequency(chosen.right))
+        return Split(
+            "${written(chosen.left, language)} ${written(chosen.right, language)}",
+            isStrong,
+            chosen.stray,
+            bestScore,
+            minHalfFreq,
+        )
     }
 
     private fun strongLiteral(
@@ -644,15 +980,18 @@ class WordSuggestions(
         fun probability(
             word: String,
             baseFrequency: Long = 0L,
+            includeUserWords: Boolean = true,
+            includeLearned: Boolean = true,
         ): Double {
             val key = candidateKey(word)
             val frequency = maxOf(model.dictionary.frequency(word), baseFrequency)
-            var p = (frequency + 1.0) / total + USER_WORD * minOf(userKeys[key] ?: 0, 10)
+            val userBoost = if (includeUserWords) USER_WORD * minOf(userKeys[key] ?: 0, 10) else 0.0
+            var p = (frequency + 1.0) / total + userBoost
             p = refine(nextRow, key, p, BETA)
             p = refine(contextRow, key, p, BETA)
             p = refineDialect(dialectNextRow, key, p)
             p = refineDialect(dialectContextRow, key, p)
-            if (learnedTotal > 0) {
+            if (includeLearned && learnedTotal > 0) {
                 val c = learnedKeys[key]?.toDouble() ?: 0.0
                 p = if (c > 0) (c + LEARNED_BETA * p) / (learnedTotal + LEARNED_BETA) else LEARNED_BETA * p / (learnedTotal + LEARNED_BETA)
             }
@@ -698,18 +1037,47 @@ class WordSuggestions(
     ): List<String> {
         if (closed) return emptyList()
         val model = model(language) ?: return emptyList()
-        val scorer = Scorer(model, context, language, dialectOn && language.dialect != null, learned, emptyMap())
+        val dialect = dialectOn && language.dialect != null
+        val scorer = Scorer(model, context, language, dialect, learned, emptyMap())
         val normalized = context.map(::matchKey)
 
-        // Words seen after this context come first; the common-word list only fills what they leave. Ranked together,
-        // a very frequent word such as "you" wins the pruned rows' unlisted share and lands after "the".
-        fun ranked(words: List<String>): List<String> {
-            if (model.neural == null) return words.map { written(it, language) }.sortedByDescending { scorer.probability(it) }
-            val scores = words.map { written(it, language) }.distinct().associateWith { ln(scorer.probability(it)) }
-            return rerank(scores, model, context, dialectOn).entries.sortedByDescending { it.value }.map { it.key }
-        }
+        // Words seen after this context come first; with the neural LM active, pool the top
+        // common shortlist alongside seen followers (with a small unseen penalty) so 4-word
+        // context can surface strong next words even when context_*.tsv misses.
         val seen = scorer.sources.flatten()
-        val candidates = (ranked(seen) + ranked(model.dictionary.commonWords)).distinctBy(::candidateKey)
+        val neural = neuralFor(model, dialect)
+        val candidates =
+            if (neural == null) {
+                fun ranked(words: List<String>): List<String> =
+                    words.map { written(it, language) }.sortedByDescending { scorer.probability(it) }
+                (ranked(seen) + ranked(model.dictionary.commonWords)).distinctBy(::candidateKey)
+            } else {
+                val seenKeys = seen.mapTo(HashSet(seen.size * 2)) { candidateKey(written(it, language)) }
+                val shortlist = model.dictionary.commonWords.take(PREDICT_COMMON_POOL)
+                val pool = LinkedHashMap<String, Double>()
+                for (raw in seen) {
+                    val w = written(raw, language)
+                    pool.putIfAbsent(w, ln(scorer.probability(w)))
+                }
+                for (raw in shortlist) {
+                    val w = written(raw, language)
+                    if (w !in pool) {
+                        val penalty = if (seenKeys.isNotEmpty() && candidateKey(w) !in seenKeys) UNSEEN_PREDICT_PENALTY else 0.0
+                        pool[w] = ln(scorer.probability(w)) - penalty
+                    }
+                }
+                val head =
+                    rerank(pool, model, context, dialect, NeuralReranker.predictWeight)
+                        .entries
+                        .sortedByDescending { it.value }
+                        .map { it.key }
+                val tail =
+                    model.dictionary.commonWords
+                        .drop(PREDICT_COMMON_POOL)
+                        .map { written(it, language) }
+                        .sortedByDescending { scorer.probability(it) }
+                (head + tail).distinctBy(::candidateKey)
+            }
         // Reject only a repeated multi-word cycle, not every recently used word: an immediate 2-4 word repeat, or a
         // four-word run already in the sentence (tapping the first slot otherwise cycles through 5-8 word loops).
         return candidates.filter { candidate ->
@@ -746,6 +1114,23 @@ class WordSuggestions(
 
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learned, userWords)
+        val exactCandidates = model.dictionary.completions(typed, 8, dialect)
+        val originalReading = correctionReading(typed, language, context, dialect, model, scorer)
+        return rankFrom(typed, context, language, dialect, model, scorer, exactCandidates, userWords, originalReading)
+    }
+
+    private fun rankFrom(
+        typed: String,
+        context: List<String>,
+        language: Language,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        exactCandidates: List<WordDictionary.Candidate>,
+        userWords: Map<String, Int>,
+        originalReading: String?,
+        evidence: CorrectionEvidence? = null,
+    ): List<String> {
         val scores = LinkedHashMap<String, Double>()
         val contractionChoices = ArrayList<String>()
 
@@ -757,7 +1142,6 @@ class WordSuggestions(
         }
 
         // 1. Exact prefix completions
-        val exactCandidates = model.dictionary.completions(typed, 8, dialect)
         val exactWords = HashSet<String>(exactCandidates.size)
         for (c in exactCandidates) {
             consider(c.word, ln(scorer.probability(c.word)))
@@ -770,7 +1154,8 @@ class WordSuggestions(
             for (c in fuzzyCandidates) {
                 val frequency = model.dictionary.frequency(c.word)
                 val weight = if (frequency > 0) c.score / frequency else 1.0
-                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
             }
         }
 
@@ -792,16 +1177,52 @@ class WordSuggestions(
         if (language.script == Script.ARABIC && typed.length >= 4 && exactWords.isEmpty() && cliticExact == 0) {
             for (c in model.dictionary.cliticFuzzyCompletions(typed, 4, dialect)) {
                 if (candidateKey(c.word) in exactWords) continue
-                consider(c.word, ln(scorer.probability(c.word, c.score.toLong())) - CLITIC_COST - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word, c.score.toLong())) + touchBonus - CLITIC_COST - FUZZY_COST)
             }
         }
 
-        // Original substring rules supply manual choices only when exact and one-edit lookup fail.
-        if (language.script == Script.LATIN && exactCandidates.isEmpty() && fuzzyCandidates.isEmpty()) {
+        // 2d. Strip-only Arabic omission recovery: 3-letter unknown omissions (أكب -> أكسب)
+        // and context-favored definite-article ال omissions (خرج من مدرسة -> المدرسة). Never auto-corrected.
+        if (language.script == Script.ARABIC) {
+            if (typed.length == 3 && model.dictionary.frequency(typed) == 0L) {
+                for (c in model.dictionary.arabicOmissionCompletions(typed, 4, dialect)) {
+                    if (candidateKey(c.word) in exactWords) continue
+                    consider(c.word, ln(scorer.probability(c.word)) - FUZZY_COST - 0.5)
+                }
+            }
+            if (typed.length >= 3 && !typed.startsWith("ال")) {
+                val definite = "ال$typed"
+                val entry = model.dictionary.exactEntry(definite)
+                if (entry != null && scorer.contextCount(entry.word) > 0L &&
+                    scorer.probability(entry.word) > scorer.probability(typed) * 1.5
+                ) {
+                    consider(entry.word, ln(scorer.probability(entry.word)) - 0.4)
+                }
+            }
+        }
+
+        // Linguistic substring rules, phonetic skeleton, and distant 1/2-edit readings supply strip-only
+        // phonetic/typo choices whenever no strong literal completion exists (never forcing auto-correction).
+        if (language.script == Script.LATIN && typed.length >= 4 &&
+            model.dictionary.frequency(typed) == 0L && exactCandidates.none { it.score >= 300.0 }
+        ) {
             for (c in model.dictionary.ruleCompletions(typed, model.misspellRules, 4)) {
                 val frequency = model.dictionary.frequency(c.word)
                 val weight = c.score / maxOf(1L, frequency)
-                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - RULE_COST)
+            }
+            for (c in model.dictionary.phoneticCompletions(typed, 4)) {
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                val lenPenalty = 0.55 * kotlin.math.abs(typed.length - c.word.length)
+                consider(c.word, ln(scorer.probability(c.word)) + touchBonus - PHONETIC_STRIP_COST - lenPenalty)
+            }
+            for (r in model.dictionary.latinDistantReadings(typed)) {
+                val touchBonus = evidence?.logWeight(typed, r.word) ?: 0.0
+                val tierCost =
+                    if (r.tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED) 2 * FUZZY_COST else DISTANT_STRIP_COST
+                consider(r.word, ln(scorer.probability(r.word)) + ln(r.channelWeight) + touchBonus - tierCost)
             }
         }
 
@@ -825,16 +1246,30 @@ class WordSuggestions(
         }
 
         // Real-word confusions (their/there/they're, then/than, your/you're) compete in the same
-        // context scorer as strip-only suggestions; they never trigger automatic replacement.
+        // context scorer (+ bounded neural LM delta) as strip-only suggestions; never auto-replaced.
         val lowerForConfusion = typed.lowercase(Locale.ROOT)
         val confusionAlternatives =
             if (language.script == Script.LATIN) language.confusions[lowerForConfusion].orEmpty() else emptyList()
+        val confusionDeltas = HashMap<String, Double>()
         if (confusionAlternatives.isNotEmpty()) {
             val typedProb = scorer.probability(typed)
+            val typedLn = ln(typedProb)
+            val lmScorer = neuralFor(model, dialect)?.scorer(context)
+            val typedLogit = lmScorer?.invoke(typed)
             for (alt in confusionAlternatives) {
                 val altProb = scorer.probability(alt)
-                if (altProb > typedProb) {
-                    consider(alt, ln(altProb) - CONFUSION_COST)
+                val lmDelta =
+                    if (typedLogit != null) {
+                        lmScorer(alt)?.let {
+                            (NeuralReranker.correctionWeight * (it - typedLogit))
+                                .coerceIn(-NEURAL_CORRECTION_CAP, NEURAL_CORRECTION_CAP)
+                        } ?: 0.0
+                    } else {
+                        0.0
+                    }
+                confusionDeltas[alt] = lmDelta
+                if (ln(altProb) + lmDelta > typedLn) {
+                    consider(alt, ln(altProb) + lmDelta - CONFUSION_COST)
                 }
             }
         }
@@ -847,29 +1282,75 @@ class WordSuggestions(
         if (language.script == Script.LATIN && exactWords.isEmpty() && scores.isNotEmpty() &&
             scores.keys.none { model.dictionary.frequency(it) > 1L }
         ) {
-            for (c in model.dictionary.distantCompletions(typed, 6, dialect, minFrequency = 300L)) {
+            for (c in model.dictionary.distantCompletions(typed, 6, dialect, minFrequency = 300L, includeFirstLetterNeighbors = true)) {
                 consider(c.word, ln(scorer.probability(c.word)) - 2 * FUZZY_COST)
             }
         }
 
-        // 4. Nothing matched at all: a long word with two slips still gets its likely target.
+        // 4. Nothing matched at all: a long word with two slips (or a phonetic/QWERTY first-letter slip)
+        // still gets its likely target in the strip.
         if (scores.keys.none { candidateKey(it) != candidateKey(typed) }) {
             // Already ordered closest first, then most frequent.
-            model.dictionary.distantCompletions(typed, 3, dialect).forEachIndexed { index, c ->
+            val distant =
+                model.dictionary.distantCompletions(
+                    typed,
+                    3,
+                    dialect,
+                    includeFirstLetterNeighbors = language.script == Script.LATIN,
+                )
+            distant.forEachIndexed { index, c ->
                 scores[c.word] = -index.toDouble()
             }
         }
 
         val typedNorm = candidateKey(typed)
-        // A single letter has no reliable edit evidence. Let the neural context order this
-        // broad pool, then leave longer prefixes and all typo recovery to the existing scorer.
-        val rerankedScores = if (typed.length == 1) rerank(scores, model, context, dialect) else scores
+        // Neural reranking covers 1-letter pools and multi-letter exact-prefix completions while
+        // keeping fuzzy/typo/rule/phonetic pools untouched so logits never displace valid typo targets.
+        val rerankedScores =
+            when {
+                typed.length == 1 -> rerank(scores, model, context, dialect, NeuralReranker.completeWeight)
+                exactWords.size >= 2 -> rerankSubset(scores, exactWords, model, context, dialect, NeuralReranker.completeWeight)
+                else -> scores
+            }
         val ranked =
             rerankedScores.entries
                 .filter { candidateKey(it.key) != typedNorm }
                 .sortedByDescending { it.value }
                 .take(3)
                 .map { it.key }
+        val blockedReading = originalReading?.takeIf { model.dictionary.hasCompetingReading(typed, it) }
+        val preferred =
+            selectPreferredChoice(
+                typed = typed,
+                language = language,
+                model = model,
+                scorer = scorer,
+                exactCandidates = exactCandidates,
+                contractionChoices = contractionChoices,
+                confusionAlternatives = confusionAlternatives,
+                confusionDeltas = confusionDeltas,
+                ranked = ranked,
+                blockedReading = blockedReading,
+            )
+        if (language.script == Script.ARABIC && typed.length >= 4 && model.dictionary.frequency(typed) == 0L) {
+            assembleArabicLiteralOrder(typed, language, dialect, model, scorer, exactCandidates, cliticCandidates, preferred, ranked)
+                ?.let { return it }
+        }
+        return applyBlockedReadingOrder(preferred, blockedReading, ranked)
+    }
+
+    private fun selectPreferredChoice(
+        typed: String,
+        language: Language,
+        model: Model,
+        scorer: Scorer,
+        exactCandidates: List<WordDictionary.Candidate>,
+        contractionChoices: List<String>,
+        confusionAlternatives: List<String>,
+        confusionDeltas: Map<String, Double>,
+        ranked: List<String>,
+        blockedReading: String?,
+    ): String? {
         val lowerTyped = typed.lowercase(Locale.ROOT)
         val strongWholeTransposition =
             language.script == Script.LATIN && typed.length >= 4 &&
@@ -882,8 +1363,6 @@ class WordSuggestions(
                 }
         // Keep a literal completion pickable before fuzzy readings consume both spare slots.
         // A corpus-observed spelling need not clear the much stricter automatic-fix threshold.
-        val originalReading = correctionReading(typed, language, context, dialectOn, learned)
-        val blockedReading = originalReading?.takeIf { model.dictionary.hasCompetingReading(typed, it) }
         val literalCompletion =
             if (language.script == Script.LATIN && model.dictionary.frequency(typed) == 0L) {
                 exactCandidates
@@ -906,11 +1385,14 @@ class WordSuggestions(
         // and known auxiliary homographs (shed/she'd), never arbitrary possessives (days/day's).
         val confusionChoice =
             if (confusionAlternatives.isNotEmpty()) {
-                val typedProb = scorer.probability(typed)
+                val typedLn = ln(scorer.probability(typed))
+                val promoteGap = ln(CONFUSION_PROMOTE_RATIO)
                 confusionAlternatives
                     .filter { alt ->
-                        scorer.contextCount(alt) > 0L && scorer.probability(alt) >= typedProb * CONFUSION_PROMOTE_RATIO
-                    }.maxByOrNull { scorer.probability(it) }
+                        val delta = confusionDeltas[alt] ?: 0.0
+                        (scorer.contextCount(alt) > 0L || delta >= NEURAL_CONFUSION_PROMOTE_MIN) &&
+                            ln(scorer.probability(alt)) + delta >= typedLn + promoteGap
+                    }.maxByOrNull { ln(scorer.probability(it)) + (confusionDeltas[it] ?: 0.0) }
             } else {
                 null
             }
@@ -929,11 +1411,12 @@ class WordSuggestions(
             if (language.script == Script.LATIN && typed.length >= 5 && model.dictionary.frequency(typed) == 0L &&
                 exactCandidates.isEmpty()
             ) {
-                val lower = typed.lowercase(Locale.ROOT)
-                (0 until lower.length - 1)
+                (0 until lowerTyped.length - 1)
                     .asSequence()
-                    .map { index -> lower.substring(0, index) + lower[index + 1] + lower[index] + lower.substring(index + 2) }
-                    .firstOrNull { it in language.supplementalWords }
+                    .map { index ->
+                        lowerTyped.substring(0, index) + lowerTyped[index + 1] + lowerTyped[index] +
+                            lowerTyped.substring(index + 2)
+                    }.firstOrNull { it in language.supplementalWords }
             } else {
                 null
             }
@@ -949,36 +1432,55 @@ class WordSuggestions(
                 ?.word
         val completionChoice =
             listOfNotNull(literalCompletion?.word, missingLetterChoice).maxByOrNull { scorer.probability(it) }
-        val preferred = contractionChoice ?: supplementalTypo ?: supplementalCompletion ?: completionChoice
-        if (language.script == Script.ARABIC && typed.length >= 4 && model.dictionary.frequency(typed) == 0L) {
-            val direct = exactCandidates.filter { strongLiteral(typed, it, language) }
-            // Reserve fused dialect prefixes only with their explicit عال article, not every possible
-            // one-letter decomposition (كاان must not turn into a promoted ك+أأنت pseudo-completion).
-            val contracted =
-                if (dialect && (typed.startsWith("عال") || typed.startsWith("وعال"))) {
-                    cliticCandidates.filter { strongLiteral(typed, it, language) }
-                } else {
-                    emptyList()
-                }
-            val literal =
-                (direct + contracted)
-                    .distinctBy { candidateKey(it.word) }
-                    .sortedWith(
-                        compareBy<WordDictionary.Candidate> { it.word.length - typed.length }
-                            .thenByDescending { scorer.probability(it.word, it.score.toLong()) },
-                    ).take(2)
-                    .map { it.word }
-            val displacedHint =
-                if (direct.isNotEmpty()) {
-                    model.dictionary.likelyIntended(typed)?.takeIf { preferLiteral(typed, it, direct, language) }
-                } else {
-                    null
-                }
-            if (displacedHint != null) {
-                return (listOfNotNull(preferred ?: literal.firstOrNull(), displacedHint) + ranked).distinctBy(::candidateKey).take(3)
+        return contractionChoice ?: supplementalTypo ?: supplementalCompletion ?: completionChoice
+    }
+
+    private fun assembleArabicLiteralOrder(
+        typed: String,
+        language: Language,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        exactCandidates: List<WordDictionary.Candidate>,
+        cliticCandidates: List<WordDictionary.Candidate>,
+        preferred: String?,
+        ranked: List<String>,
+    ): List<String>? {
+        val direct = exactCandidates.filter { strongLiteral(typed, it, language) }
+        // Reserve fused dialect prefixes only with their explicit عال article, not every possible
+        // one-letter decomposition (كاان must not turn into a promoted ك+أأنت pseudo-completion).
+        val contracted =
+            if (dialect && (typed.startsWith("عال") || typed.startsWith("وعال"))) {
+                cliticCandidates.filter { strongLiteral(typed, it, language) }
+            } else {
+                emptyList()
             }
-            if (contracted.isNotEmpty()) return (literal + ranked).distinctBy(::candidateKey).take(3)
+        val literal =
+            (direct + contracted)
+                .distinctBy { candidateKey(it.word) }
+                .sortedWith(
+                    compareBy<WordDictionary.Candidate> { it.word.length - typed.length }
+                        .thenByDescending { scorer.probability(it.word, it.score.toLong()) },
+                ).take(2)
+                .map { it.word }
+        val displacedHint =
+            if (direct.isNotEmpty()) {
+                model.dictionary.likelyIntended(typed)?.takeIf { preferLiteral(typed, it, direct, language) }
+            } else {
+                null
+            }
+        if (displacedHint != null) {
+            return (listOfNotNull(preferred ?: literal.firstOrNull(), displacedHint) + ranked).distinctBy(::candidateKey).take(3)
         }
+        if (contracted.isNotEmpty()) return (literal + ranked).distinctBy(::candidateKey).take(3)
+        return null
+    }
+
+    private fun applyBlockedReadingOrder(
+        preferred: String?,
+        blockedReading: String?,
+        ranked: List<String>,
+    ): List<String> {
         if (blockedReading != null) {
             return (listOfNotNull(preferred, blockedReading) + ranked).distinctBy(::candidateKey).take(3)
         }
@@ -992,29 +1494,101 @@ class WordSuggestions(
     /** A missing or malformed model only disables reranking; the n-gram ranking still works. */
     private fun loadReranker(name: String): NeuralReranker? =
         try {
-            assets.open(name).use(NeuralReranker::read)
+            assets.openFd(name).use { afd ->
+                afd.createInputStream().use { stream ->
+                    NeuralReranker.readMapped(stream.channel, afd.startOffset, afd.length)
+                }
+            }
         } catch (_: IOException) {
-            null
+            try {
+                assets.open(name).use(NeuralReranker::read)
+            } catch (_: IOException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
         } catch (_: IllegalArgumentException) {
             null
         }
 
-    /** Adjust only already-created completion/prediction scores, never the correction scorer. */
+    private fun neuralFor(
+        model: Model,
+        dialect: Boolean,
+    ): NeuralReranker? = if (dialect) model.dialectNeural else model.neural
+
+    /** Adjust already-created completion/prediction scores with zero-mean centered neural logits. */
     private fun rerank(
         scores: Map<String, Double>,
         model: Model,
         context: List<String>,
         dialect: Boolean,
+        weight: Double = NeuralReranker.predictWeight,
     ): Map<String, Double> {
-        val neural = (if (dialect) model.dialectNeural else model.neural) ?: return scores
-        if (scores.size < 2) return scores
+        val neural = neuralFor(model, dialect) ?: return scores
+        if (scores.size < 2 || weight <= 0.0) return scores
         val score = neural.scorer(context)
         val logits = scores.keys.associateWith(score)
         val known = logits.values.filterNotNull()
         if (known.size < 2) return scores
         val mean = known.average()
-        val weight = NeuralReranker.weight
         return scores.mapValues { (word, original) -> original + weight * ((logits[word] ?: mean) - mean) }
+    }
+
+    /** Rerank only the exact-prefix subset so fuzzy/typo candidates keep their relative scores. */
+    private fun rerankSubset(
+        scores: Map<String, Double>,
+        subsetKeys: Set<String>,
+        model: Model,
+        context: List<String>,
+        dialect: Boolean,
+        weight: Double,
+    ): Map<String, Double> {
+        val neural = neuralFor(model, dialect) ?: return scores
+        if (weight <= 0.0) return scores
+        val members = scores.keys.filter { candidateKey(it) in subsetKeys }
+        if (members.size < 2) return scores
+        val score = neural.scorer(context)
+        val logits = members.associateWith(score)
+        val known = logits.values.filterNotNull()
+        if (known.size < 2) return scores
+        val mean = known.average()
+        return scores.mapValues { (word, original) ->
+            val logit = logits[word]
+            if (logit != null) original + weight * (logit - mean) else original
+        }
+    }
+
+    /** Strictly bounded (+/- 0.8 log-units) neural tie-breaker for already-eligible lexical readings. */
+    private fun neuralTieBreaker(
+        words: List<String>,
+        model: Model,
+        context: List<String>,
+        dialect: Boolean,
+    ): DoubleArray {
+        val out = DoubleArray(words.size)
+        if (context.isEmpty()) return out
+        val neural = neuralFor(model, dialect) ?: return out
+        val weight = NeuralReranker.correctionWeight
+        if (words.size < 2 || weight <= 0.0) return out
+        val score = neural.scorer(context)
+        val logits = arrayOfNulls<Double>(words.size)
+        var sum = 0.0
+        var count = 0
+        for (i in words.indices) {
+            val v = score(words[i])
+            if (v != null) {
+                logits[i] = v
+                sum += v
+                count++
+            }
+        }
+        if (count < 2) return out
+        val mean = sum / count
+        for (i in words.indices) {
+            val v = logits[i] ?: continue
+            out[i] = (weight * (v - mean)).coerceIn(-NEURAL_CORRECTION_CAP, NEURAL_CORRECTION_CAP)
+        }
+        return out
     }
 
     private companion object {
@@ -1030,6 +1604,18 @@ class WordSuggestions(
         const val BETA = 3.0
         const val DIALECT_BETA = 3.0
         val CORRECTION_LOG_GAP = ln(3.0)
+        val CORRECTION_LOG_GAP_DISTANT = ln(6.0)
+        val ARABIC_CORRECTION_LOG_GAP = ln(3.0)
+        val ARABIC_CONTEXT_LOG_GAP = ln(2.0)
+        const val DISTANT_CORRECTION_MIN_FREQ = 10_000L
+        const val TWO_EDIT_CORRECTION_MIN_FREQ = 120_000L
+        const val TWO_EDIT_MIN_WEIGHT = 0.12
+        const val TOUCH_TIE_BREAK_MARGIN = 0.75
+        const val PREDICT_COMMON_POOL = 64
+        const val UNSEEN_PREDICT_PENALTY = 0.35
+        const val NEURAL_CORRECTION_CAP = 0.8
+        const val NEURAL_SPLIT_CAP = 0.6
+        const val NEURAL_CONFUSION_PROMOTE_MIN = 0.45
         const val REPEAT_MIN_SHARE = 0.02
         const val LEARNED_BETA = 3.0
 
@@ -1038,11 +1624,20 @@ class WordSuggestions(
 
         /** Log-probability cost of reading the prefix as a typo or behind a clitic. */
         const val FUZZY_COST = 1.5
+        const val RULE_COST = 0.7
+        const val PHONETIC_STRIP_COST = 3.0
+        const val DISTANT_STRIP_COST = 2.2
         const val CONFUSION_COST = 1.0
         const val CONFUSION_PROMOTE_RATIO = 1.5
         const val STRAY_COST = 3.0
+        const val SPLIT_COST = 1.2
+        const val SPLIT_VETO_MARGIN = 1.5
+        const val SPLIT_COMMON_VETO_MARGIN = 4.2
+        const val SPLIT_STRONG_VETO_MARGIN = 3.5
+        const val SPLIT_STRAY_VETO_MARGIN = 0.5
         const val SPLIT_LISTED_MAX = 6000L
         const val SPLIT_COMMON_HALF = 100_000L
+        const val SPLIT_ATTESTED_HALF = 3_000L
         const val SPLIT_MIN_SHARE = 0.002
         const val SPLIT_STRONG_SHARE = 0.02
         const val SPLIT_PREFIX_BLOCK = 1_000L

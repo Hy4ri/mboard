@@ -5,6 +5,7 @@ import com.m57.mboard.Language
 import com.m57.mboard.PredictionTrail
 import com.m57.mboard.Script
 import com.m57.mboard.StripPlanner
+import com.m57.mboard.TouchSample
 import com.m57.mboard.UserWords
 import com.m57.mboard.WordDictionary
 import com.m57.mboard.WordSuggestions
@@ -71,12 +72,16 @@ class Strip(
     /** Keyboard shift state (auto-capitalize at a sentence start); the replay bench keeps it off. */
     var shifted = false
 
-    fun policy(numeric: Boolean = false): StripPlanner.StripPolicy =
+    fun policy(
+        numeric: Boolean = false,
+        touches: List<TouchSample?> = emptyList(),
+    ): StripPlanner.StripPolicy =
         StripPlanner.StripPolicy(
             language = language,
             dialect = dialect,
             autoCorrect = autoCorrect,
             useLearnedHistory = learning,
+            touchesFor = { touches },
             arabizi = arabizi,
             numeric = numeric,
             shifted = shifted,
@@ -90,13 +95,15 @@ class Strip(
         typed: String,
         wordStart: Boolean,
         contextWords: List<String> = emptyList(),
-    ): String? = planner.autoCorrection(typed, wordStart, contextWords, policy())
+        touches: List<TouchSample?> = emptyList(),
+    ): String? = planner.autoCorrection(typed, wordStart, contextWords, policy(touches = touches), touches)
 
     fun show(
         c: Caret,
         numeric: Boolean = false,
+        touches: List<TouchSample?> = emptyList(),
     ): Shown {
-        val plan = planner.plan(c.raw, policy(numeric))
+        val plan = planner.plan(c.raw, policy(numeric, touches))
         return Shown(plan.suggestions, plan.highlightFirst)
     }
 

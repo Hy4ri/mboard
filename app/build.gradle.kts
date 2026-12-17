@@ -99,6 +99,8 @@ android.sourceSets.getByName("main").assets.directories.add(compiledTables.get()
 tasks.named("preBuild").configure { dependsOn(compileTables) }
 // Do not ship both representations of these tables.
 android.androidResources.ignoreAssetsPatterns.addAll(listOf("next_en.tsv", "next_ar.tsv", "context_en.tsv", "context_ar.tsv", "jordanian_next.tsv"))
+// Keep neural LM binaries uncompressed so AssetManager.openFd() can mmap them zero-copy.
+android.androidResources.noCompress.addAll(listOf("rerank_en.bin", "rerank_ar.bin", "rerank_jo.bin"))
 
 val compileWords = tasks.register("compileWords") {
     val sources = fileTree("src/main/assets") { include("words_en.tsv", "words_ar.tsv") }

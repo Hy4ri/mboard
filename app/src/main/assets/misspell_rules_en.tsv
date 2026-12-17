@@ -36,10 +36,34 @@ ce	se	0.45
 se	ce	0.45
 sc	c	0.50
 c	sc	0.55
+sc	s	0.50
+s	sc	0.55
 
-# k / ck ending/cluster confusion
+# Silent leading letters and consonant clusters
+kn	n	0.45
+n	kn	0.50
+wr	r	0.45
+r	wr	0.50
+gh	g	0.50
+g	gh	0.55
+qu	kw	0.50
+kw	qu	0.45
+
+# Suffix and orthographic families
+cial	tial	0.45
+tial	cial	0.45
+eous	ious	0.45
+ious	eous	0.45
+ough	uff	0.55
+uff	ough	0.55
+ight	ite	0.50
+ite	ight	0.50
+
+# k / ck / c ending/cluster confusion
 ck	k	0.40
 k	ck	0.40
+ck	c	0.45
+c	ck	0.50
 
 # Repeated consonant pairs (undoubling / doubling confusion)
 cc	c	0.40
