@@ -339,6 +339,18 @@ class WordDictionary private constructor(
             .take(limit)
     }
 
+    private data class DistantKey(
+        val typed: String,
+        val limit: Int,
+        val dialect: Boolean,
+        val minFrequency: Long,
+    )
+
+    private val distantCache =
+        object : LinkedHashMap<DistantKey, List<Candidate>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DistantKey, List<Candidate>>?) = size > 128
+        }
+
     /**
      * Last resort for a long word with two slips (definatly → definitely): words sharing the first letter
      * whose start is within two edits of [prefix]. Closer matches always beat more frequent ones.
@@ -352,94 +364,171 @@ class WordDictionary private constructor(
         if (prefix.length < 5 || prefix.length > 32 || limit <= 0) return emptyList()
         val typed = normalize(prefix, language) ?: return emptyList()
         if (typed.length < 5) return emptyList()
+        val key = DistantKey(typed, limit, dialect, minFrequency)
+        synchronized(distantCache) {
+            distantCache[key]?.let { return it }
+        }
         val first = typed.substring(0, 1)
         var index = entries.binarySearchBy(first) { it.normalized }.let { if (it < 0) -it - 1 else it }
         val byDistance = Array(MAX_DISTANCE) { ArrayList<Candidate>(limit) }
+        val bufSize = typed.length + MAX_DISTANCE + 2
+        val buf0 = IntArray(bufSize)
+        val buf1 = IntArray(bufSize)
+        val buf2 = IntArray(bufSize)
+        val useAsciiMask = language.script == Script.LATIN
+        var typedMask = 0
+        if (useAsciiMask) {
+            for (i in 0 until typed.length) {
+                val c = typed[i]
+                if (c in 'a'..'z') typedMask = typedMask or (1 shl (c - 'a'))
+            }
+        }
         while (index < entries.size) {
             val entry = entries[index++]
             if (!entry.normalized.startsWith(first)) break
             if ((!dialect && entry.isDialectOnly) || entry.hidden || entry.frequency < minFrequency) continue
-            if (entry.normalized.length < typed.length - MAX_DISTANCE) continue
-            val distance = prefixDistance(typed, entry.normalized)
-            if (distance in 1..MAX_DISTANCE) {
+            val dist1Full = byDistance[0].size == limit
+            if (dist1Full && entry.frequency.toDouble() <= byDistance[0][limit - 1].score) continue
+            val maxDist =
+                if (dist1Full || (byDistance[1].size == limit && entry.frequency.toDouble() <= byDistance[1][limit - 1].score)) {
+                    1
+                } else {
+                    MAX_DISTANCE
+                }
+            if (entry.normalized.length < typed.length - maxDist) continue
+            if (useAsciiMask) {
+                val m = minOf(entry.normalized.length, typed.length + maxDist)
+                var wordMask = 0
+                for (k in 0 until m) {
+                    val c = entry.normalized[k]
+                    if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a'))
+                }
+                if (Integer.bitCount(typedMask and wordMask.inv()) > maxDist) continue
+            }
+            val distance = prefixDistance(typed, entry.normalized, maxDist, buf0, buf1, buf2)
+            if (distance in 1..maxDist) {
                 insertBestCandidate(byDistance[distance - 1], Candidate(entry.original, entry.frequency.toDouble()), limit)
             }
         }
-        return byDistance.flatMap { it }.take(limit)
+        val result = java.util.Collections.unmodifiableList(byDistance.flatMap { it }.take(limit))
+        synchronized(distantCache) {
+            distantCache[key] = result
+        }
+        return result
     }
 
-    /** Fewest edits (with adjacent swaps) turning [typed] into some start of [word]; above the cap is cap + 1. */
+    /** Fewest edits (with adjacent swaps) turning [typed] into some start of [word]; above [cap] is cap + 1. */
     private fun prefixDistance(
         typed: String,
         word: String,
+        cap: Int,
+        buf0: IntArray,
+        buf1: IntArray,
+        buf2: IntArray,
     ): Int {
-        val m = minOf(word.length, typed.length + MAX_DISTANCE)
-        var before = IntArray(m + 1)
-        var previous = IntArray(m + 1) { it }
-        var current = IntArray(m + 1)
+        val m = minOf(word.length, typed.length + cap)
+        var before = buf0
+        var previous = buf1
+        var current = buf2
+        val initHi = minOf(m, cap)
+        for (j in 0..initHi) previous[j] = j
+        if (initHi + 1 <= m) previous[initHi + 1] = cap + 1
         for (i in 1..typed.length) {
-            current[0] = i
-            var rowBest = i
-            for (j in 1..m) {
-                val cost = if (typed[i - 1] == word[j - 1]) 0 else 1
+            val lo = maxOf(1, i - cap)
+            val hi = minOf(m, i + cap)
+            if (lo == 1) {
+                current[0] = i
+            } else {
+                current[lo - 1] = cap + 1
+            }
+            if (hi == i + cap && hi <= m) previous[hi] = cap + 1
+            var rowBest = if (lo == 1) i else cap + 1
+            val ti = typed[i - 1]
+            for (j in lo..hi) {
+                val cost = if (ti == word[j - 1]) 0 else 1
                 var value = minOf(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
-                if (i > 1 && j > 1 && typed[i - 1] == word[j - 2] && typed[i - 2] == word[j - 1]) {
+                if (i > 1 && j > 1 && ti == word[j - 2] && typed[i - 2] == word[j - 1]) {
                     value = minOf(value, before[j - 2] + 1)
                 }
                 current[j] = value
-                rowBest = minOf(rowBest, value)
+                if (value < rowBest) rowBest = value
             }
-            if (rowBest > MAX_DISTANCE) return MAX_DISTANCE + 1
+            if (rowBest > cap) return cap + 1
             val spare = before
             before = previous
             previous = current
             current = spare
         }
-        return previous.minOrNull() ?: (MAX_DISTANCE + 1)
+        val endLo = maxOf(0, typed.length - cap)
+        val endHi = minOf(m, typed.length + cap)
+        var best = cap + 1
+        for (j in endLo..endHi) {
+            val v = previous[j]
+            if (v < best) best = v
+        }
+        return best
     }
 
     private fun prefixVariants(prefix: String): List<Pair<String, Double>> {
-        val out = ArrayList<Pair<String, Double>>(prefix.length * 6)
         val n = prefix.length
+        val out = ArrayList<Pair<String, Double>>(n * 6)
+        val buf = CharArray(n + 1)
+        prefix.toCharArray(buf, 0, 0, n)
 
         // Transposition: 0.95
         for (i in 0 until n - 1) {
-            val trans = prefix.substring(0, i) + prefix[i + 1] + prefix[i] + prefix.substring(i + 2)
-            if (trans != prefix) out += trans to 0.95
+            val a = buf[i]
+            val b = buf[i + 1]
+            if (a != b) {
+                buf[i] = b
+                buf[i + 1] = a
+                out += String(buf, 0, n) to 0.95
+                buf[i] = a
+                buf[i + 1] = b
+            }
         }
 
         if (language.script == Script.LATIN) {
             // Adjacent substitution: 0.8
             for (i in 0 until n) {
-                val orig = prefix[i]
+                val orig = buf[i]
                 for (c in language.alphabet) {
                     if (c != orig && language.adjacent(orig, c)) {
-                        out += (prefix.substring(0, i) + c + prefix.substring(i + 1)) to language.typoWeight(orig, c)
+                        buf[i] = c
+                        out += String(buf, 0, n) to language.typoWeight(orig, c)
                     }
                 }
+                buf[i] = orig
             }
             // Double a letter: 0.9
             for (i in 0 until n) {
-                out += (prefix.substring(0, i) + prefix[i] + prefix.substring(i)) to 0.9
+                prefix.toCharArray(buf, 0, 0, i + 1)
+                buf[i + 1] = prefix[i]
+                if (i + 1 < n) prefix.toCharArray(buf, i + 2, i + 1, n)
+                out += String(buf, 0, n + 1) to 0.9
             }
             // Undouble a letter: 0.9
             for (i in 0 until n - 1) {
                 if (prefix[i] == prefix[i + 1]) {
-                    out += (prefix.substring(0, i) + prefix.substring(i + 1)) to 0.9
+                    if (i > 0) prefix.toCharArray(buf, 0, 0, i)
+                    prefix.toCharArray(buf, i, i + 1, n)
+                    out += String(buf, 0, n - 1) to 0.9
                 }
             }
-            missingAndExtraLetters(prefix, out)
+            missingAndExtraLetters(prefix, buf, out)
         } else {
             // Arabic: adjacent substitution: 0.8 (excluding dialect-sensitive pairs)
             for (i in 0 until n) {
-                val orig = prefix[i]
+                val orig = buf[i]
                 for (c in language.alphabet) {
                     if (c != orig && language.adjacent(orig, c) && !isDialectSensitive(orig, c)) {
-                        out += (prefix.substring(0, i) + c + prefix.substring(i + 1)) to language.typoWeight(orig, c)
+                        buf[i] = c
+                        out += String(buf, 0, n) to language.typoWeight(orig, c)
                     }
                 }
+                buf[i] = orig
             }
-            missingAndExtraLetters(prefix, out)
+            missingAndExtraLetters(prefix, buf, out)
         }
         return out
     }
@@ -450,23 +539,46 @@ class WordDictionary private constructor(
      */
     private fun missingAndExtraLetters(
         prefix: String,
+        buf: CharArray,
         out: MutableList<Pair<String, Double>>,
     ) {
-        if (prefix.length < 4) return
+        val n = prefix.length
+        if (n < 4) return
         // The first letter is rarely the slip, and keeping it bounds the candidate set.
-        for (i in 1 until prefix.length) {
-            out += (prefix.substring(0, i) + prefix.substring(i + 1)) to 0.7
+        for (i in 1 until n) {
+            prefix.toCharArray(buf, 0, 0, i)
+            if (i + 1 < n) prefix.toCharArray(buf, i, i + 1, n)
+            out += String(buf, 0, n - 1) to 0.7
         }
-        for (i in 1..prefix.length) {
+        for (i in 1..n) {
+            prefix.toCharArray(buf, 0, 0, i)
+            if (i < n) prefix.toCharArray(buf, i + 1, i, n)
             for (c in language.alphabet) {
-                out += (prefix.substring(0, i) + c + prefix.substring(i)) to 0.7
+                buf[i] = c
+                out += String(buf, 0, n + 1) to 0.7
             }
         }
     }
 
+    private val correctionOptionsCache =
+        object : LinkedHashMap<String, List<Candidate>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Candidate>>?) = size > 128
+        }
+
     /** Full Latin dictionary words one plausible keyboard edit away; unfinished completions are excluded. */
     fun correctionOptions(word: String): List<Candidate> {
         if (language.script != Script.LATIN || word.length !in 3..32) return emptyList()
+        synchronized(correctionOptionsCache) {
+            correctionOptionsCache[word]?.let { return it }
+        }
+        val computed = computeCorrectionOptions(word)
+        synchronized(correctionOptionsCache) {
+            correctionOptionsCache[word] = computed
+        }
+        return computed
+    }
+
+    private fun computeCorrectionOptions(word: String): List<Candidate> {
         val normalized = normalize(word, language) ?: return emptyList()
         if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return emptyList()
         if (normalized in language.keepAsTyped || normalized in language.contractions || exact.containsKey(normalized)) return emptyList()
@@ -480,7 +592,7 @@ class WordDictionary private constructor(
             val old = scores[entry.original]
             if (old == null || score > old.score) scores[entry.original] = Candidate(entry.original, score)
         }
-        return scores.values.sortedByDescending { it.score }.take(12)
+        return java.util.Collections.unmodifiableList(scores.values.sortedByDescending { it.score }.take(12))
     }
 
     internal data class CorrectionReading(
@@ -633,14 +745,18 @@ class WordDictionary private constructor(
             }
         }
 
-        // 2-edit bounded
+        // 2-edit bounded: deduplicate layer-1 intermediates by max weight and stream layer-2 without list/Pair churn.
         if (bestEntry == null && lower.length >= 5) {
-            val first = restrictedEdits(lower)
+            val buf = CharArray(lower.length + 3)
+            val first = HashMap<String, Double>(lower.length * 8)
+            forEachRestrictedEdit(lower, buf) { mid, w1 ->
+                val prev = first[mid]
+                if (prev == null || w1 > prev) first[mid] = w1
+            }
             for ((mid, w1) in first) {
-                val second = restrictedEdits(mid)
-                for ((cand, w2) in second) {
-                    if (cand.length < 4) continue
-                    val entry = exact[cand] ?: continue
+                forEachRestrictedEdit(mid, buf) { cand, w2 ->
+                    if (cand.length < 4) return@forEachRestrictedEdit
+                    val entry = exact[cand] ?: return@forEachRestrictedEdit
                     val score = entry.frequency * w1 * w2 * 0.2
                     if (score > bestScore) {
                         bestScore = score
@@ -778,46 +894,68 @@ class WordDictionary private constructor(
                     (normalized.endsWith("ies") && exact.containsKey(normalized.dropLast(3) + "y"))
             )
 
-    private fun restrictedEdits(word: String): List<Pair<String, Double>> {
-        val out = ArrayList<Pair<String, Double>>()
+    private inline fun forEachRestrictedEdit(
+        word: String,
+        buf: CharArray,
+        onEdit: (String, Double) -> Unit,
+    ) {
         val n = word.length
+        word.toCharArray(buf, 0, 0, n)
         // Transposition: 1.0
         for (i in 0 until n - 1) {
-            out += (word.substring(0, i) + word[i + 1] + word[i] + word.substring(i + 2)) to 1.0
+            val a = buf[i]
+            val b = buf[i + 1]
+            buf[i] = b
+            buf[i + 1] = a
+            onEdit(String(buf, 0, n), 1.0)
+            buf[i] = a
+            buf[i + 1] = b
+        }
+        // Vowel->vowel substitution (aeiouy): 0.7
+        for (i in 0 until n) {
+            val orig = buf[i]
+            if (orig in VOWELS_Y) {
+                for (v in VOWELS_Y) {
+                    if (v != orig) {
+                        buf[i] = v
+                        onEdit(String(buf, 0, n), 0.7)
+                    }
+                }
+                buf[i] = orig
+            }
         }
         // Double a letter: 0.9
         for (i in 0 until n) {
-            out += (word.substring(0, i) + word[i] + word.substring(i)) to 0.9
+            word.toCharArray(buf, 0, 0, i + 1)
+            buf[i + 1] = word[i]
+            if (i + 1 < n) word.toCharArray(buf, i + 2, i + 1, n)
+            onEdit(String(buf, 0, n + 1), 0.9)
+        }
+        // Insert a vowel (aeiou): 0.6
+        for (i in 0..n) {
+            if (i > 0) word.toCharArray(buf, 0, 0, i)
+            if (i < n) word.toCharArray(buf, i + 1, i, n)
+            for (v in VOWELS) {
+                buf[i] = v
+                onEdit(String(buf, 0, n + 1), 0.6)
+            }
         }
         // Undouble a letter: 0.9
         for (i in 0 until n - 1) {
             if (word[i] == word[i + 1]) {
-                out += (word.substring(0, i) + word.substring(i + 1)) to 0.9
-            }
-        }
-        // Vowel->vowel substitution (aeiouy): 0.7
-        for (i in 0 until n) {
-            if (word[i] in VOWELS_Y) {
-                for (v in VOWELS_Y) {
-                    if (v != word[i]) {
-                        out += (word.substring(0, i) + v + word.substring(i + 1)) to 0.7
-                    }
-                }
-            }
-        }
-        // Insert a vowel (aeiou): 0.6
-        for (i in 0..n) {
-            for (v in VOWELS) {
-                out += (word.substring(0, i) + v + word.substring(i)) to 0.6
+                if (i > 0) word.toCharArray(buf, 0, 0, i)
+                word.toCharArray(buf, i, i + 1, n)
+                onEdit(String(buf, 0, n - 1), 0.9)
             }
         }
         // Delete a vowel: 0.6
         for (i in 0 until n) {
             if (word[i] in VOWELS) {
-                out += (word.substring(0, i) + word.substring(i + 1)) to 0.6
+                if (i > 0) word.toCharArray(buf, 0, 0, i)
+                if (i + 1 < n) word.toCharArray(buf, i, i + 1, n)
+                onEdit(String(buf, 0, n - 1), 0.6)
             }
         }
-        return out
     }
 
     /** Recognize source-validated written forms without adding them to completion/edit targets. */

@@ -838,18 +838,23 @@ class KeyboardView(
                 when {
                     alts.isNotEmpty() -> {
                         // Staying over the original key keeps the base selected even if the strip was clamped.
-                        altSelected =
+                        val nextAlt =
                             if (abs(x - altOriginX) < touchSlop && y >= (origin?.rect?.top ?: 0f)) {
                                 0
                             } else {
                                 ((x - altRects.first().left) / altRects.first().width()).toInt().coerceIn(0, alts.lastIndex)
                             }
+                        if (nextAlt != altSelected) {
+                            altSelected = nextAlt
+                            invalidate()
+                        }
                     }
 
                     origin?.key == Keys.BACKSPACE && (deleteSwiping || startsDeleteSwipe(x)) -> {
                         if (!deleteSwiping) {
                             deleteSwiping = true
                             removeCallbacks(repeatDelete)
+                            invalidate()
                         }
                         val steps = ((downX - x) / (DELETE_SWIPE_STEP_DP * density)).toInt().coerceAtLeast(0)
                         if (steps != deleteSteps) {
@@ -879,7 +884,6 @@ class KeyboardView(
                         updatePressed(keyAt(x, y))
                     }
                 }
-                invalidate()
             }
 
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {

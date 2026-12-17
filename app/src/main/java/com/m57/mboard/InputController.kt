@@ -11,6 +11,18 @@ interface EditorPort {
 
     fun textAfter(count: Int): String?
 
+    /** Single-IPC read of surrounding text and selection state when supported by the editor. */
+    fun surroundingText(
+        beforeLength: Int,
+        afterLength: Int,
+    ): StripPlanner.EditorText {
+        if (!connected) return StripPlanner.EditorText(null, null, hasEditor = false)
+        if (hasSelection()) return StripPlanner.EditorText(null, null, hasSelection = true)
+        val after = textAfter(afterLength)
+        val before = if (after != null) textBefore(beforeLength) else null
+        return StripPlanner.EditorText(before, after)
+    }
+
     /** Insert [text]; the caret ends after it, or before it when [caretAfter] is false. */
     fun commit(
         text: String,
@@ -101,13 +113,7 @@ class InputController(
 
     fun context(): StripPlanner.CaretContext = planner.context(readText())
 
-    fun readText(): StripPlanner.EditorText {
-        if (!port.connected) return StripPlanner.EditorText(null, null, hasEditor = false)
-        if (port.hasSelection()) return StripPlanner.EditorText(null, null, hasSelection = true)
-        val after = port.textAfter(StripPlanner.MAX_WORD_CHARS + 1)
-        val before = if (after != null) port.textBefore(StripPlanner.CONTEXT_CHARS) else null
-        return StripPlanner.EditorText(before, after)
-    }
+    fun readText(): StripPlanner.EditorText = port.surroundingText(StripPlanner.CONTEXT_CHARS, StripPlanner.MAX_WORD_CHARS + 1)
 
     /** The editor or field changed under us: nothing pending refers to the old text. */
     fun reset(clearFallback: Boolean = false) {
@@ -149,9 +155,10 @@ class InputController(
         newEnd: Int,
         candidatesStart: Int = -1,
         candidatesEnd: Int = -1,
+        readContext: () -> StripPlanner.CaretContext = ::context,
     ) {
         if (trackedToken.isNotEmpty() &&
-            (newStart != newEnd || newStart - oldStart !in 0..trackedToken.length || !matchesTrackedToken(context()))
+            (newStart != newEnd || newStart - oldStart !in 0..trackedToken.length || !matchesTrackedToken(readContext()))
         ) {
             forgetTouchEvidence()
         }
@@ -346,10 +353,12 @@ class InputController(
             return
         }
         val canCompose =
-            useComposing && key !in SEPARATORS && text.isNotEmpty() && text.all(StripPlanner::wordChar) && !port.hasSelection()
+            useComposing && key !in SEPARATORS && text.isNotEmpty() && text.all(StripPlanner::wordChar)
         if (canCompose) {
-            val context = context()
-            if (context.suffix.isEmpty() && context.prefix.length + text.length <= StripPlanner.MAX_WORD_CHARS) {
+            val context = prior ?: context()
+            if (context.status != StripPlanner.CaretStatus.SELECTION_ACTIVE &&
+                context.suffix.isEmpty() && context.prefix.length + text.length <= StripPlanner.MAX_WORD_CHARS
+            ) {
                 if (composingWord.isNotEmpty() && context.prefix == composingWord) {
                     val next = composingWord + text
                     if (port.setComposing(next)) {

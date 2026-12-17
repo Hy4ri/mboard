@@ -33,9 +33,39 @@ class MboardService : InputMethodService() {
     private val emojiLoader =
         java.util.concurrent.Executors
             .newSingleThreadExecutor()
+    private val planExecutor =
+        java.util.concurrent.Executors
+            .newSingleThreadExecutor()
     private val emojiHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     @Volatile private var destroyed = false
+
+    @Volatile private var planRequestId = 0L
+    private var stripRevision = 0L
+    private var lastPlannedSnapshot: PlanSnapshot? = null
+
+    private data class PlanSnapshot(
+        val generation: Long,
+        val revision: Long,
+        val editorText: StripPlanner.EditorText,
+        val languageCode: String,
+        val dialect: Boolean,
+        val autoCorrect: Boolean,
+        val useLearnedHistory: Boolean,
+        val arabizi: Boolean,
+        val arabiziReady: Boolean,
+        val shifted: Boolean,
+        val capsLocked: Boolean,
+        val emojiSuggestions: Boolean,
+        val privateSession: Boolean,
+        val phrases: List<String>,
+    )
+
+    private fun invalidateStripPlan() {
+        stripRevision++
+        lastPlannedSnapshot = null
+    }
+
     private var emojiLoadFailed = false
     private var keyboard: KeyboardView? = null
     private var clipPanel: ClipboardPanel? = null
@@ -135,7 +165,9 @@ class MboardService : InputMethodService() {
 
     override fun onDestroy() {
         destroyed = true
+        planRequestId++
         emojiLoader.shutdownNow()
+        planExecutor.shutdownNow()
         emojiHandler.removeCallbacksAndMessages(null)
         keyboard?.cancelTouch()
         TrackpadService.connected?.dismiss()
@@ -170,6 +202,7 @@ class MboardService : InputMethodService() {
         if (key == "suggestions" && settings.suggestions) {
             loadWords()
         }
+        invalidateStripPlan()
         updateAuxiliary()
     }
 
@@ -194,6 +227,8 @@ class MboardService : InputMethodService() {
         input.reset()
         predictionTrail.reset()
         editorGeneration++
+        planRequestId++
+        invalidateStripPlan()
         suggestionStrip?.render(emptyList(), "", editorGeneration, getString(R.string.strip_no_editor))
         suggestionHandler.removeCallbacks(refreshSuggestions)
         suggestionHandler.removeCallbacks(refreshAfterDeleteRepeat)
@@ -470,7 +505,11 @@ class MboardService : InputMethodService() {
         if (fieldPolicy.password && next != Mode.KEYS) return
         suggestionHandler.removeCallbacks(refreshAfterCursorScrub)
         val previous = mode
-        if (previous != next) input.finishComposing()
+        if (previous != next) {
+            input.finishComposing()
+            planRequestId++
+            invalidateStripPlan()
+        }
         mode = next
         keyboard?.cursorScrubEnabled = next == Mode.KEYS
         input.forgetSpace()
@@ -544,6 +583,8 @@ class MboardService : InputMethodService() {
         input.reset(clearFallback = true)
         predictionTrail.reset()
         editorGeneration++
+        planRequestId++
+        invalidateStripPlan()
         if (!restarting) rejectedCorrections.clear()
         fieldPolicy = SuggestionPolicy.classify(info?.inputType ?: 0)
         if (fieldPolicy.password) TrackpadService.connected?.dismiss()
@@ -574,7 +615,8 @@ class MboardService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        userWords.save()
+        val store = userWords
+        if (!destroyed) planExecutor.execute { store.save() }
         resetEditorState()
         super.onFinishInputView(finishingInput)
     }
@@ -588,15 +630,21 @@ class MboardService : InputMethodService() {
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        var cachedEditorText: StripPlanner.EditorText? = null
+
+        fun readOnce(): StripPlanner.EditorText = cachedEditorText ?: readEditorText().also { cachedEditorText = it }
         // A caret jump (tap elsewhere) means backspace no longer refers to the correction.
-        input.caretMoved(oldSelStart, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        input.caretMoved(oldSelStart, newSelStart, newSelEnd, candidatesStart, candidatesEnd) {
+            stripPlanner.context(readOnce())
+        }
         if (mode == Mode.KEYS && keyboard?.isCursorScrubbing != true && !suggestionHandler.hasCallbacks(refreshAfterCursorScrub)) {
             if (keyboard?.isRepeatingDelete == true) {
                 scheduleDeleteRefresh()
             } else {
                 suggestionHandler.removeCallbacks(refreshAfterDeleteRepeat)
+                suggestionHandler.removeCallbacks(refreshSuggestions)
                 updateCapitalization()
-                updateAuxiliary()
+                updateAuxiliary(cachedEditorText)
             }
         }
     }
@@ -604,10 +652,13 @@ class MboardService : InputMethodService() {
     private fun loadWords() {
         val generation = editorGeneration
         val requestedLanguage = language
+        val store = userWords
+        if (!destroyed) planExecutor.execute { store.preload(requestedLanguage) }
         words.load(requestedLanguage) {
             if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                 mode == Mode.KEYS && isInputViewShown
             ) {
+                invalidateStripPlan()
                 updateAuxiliary()
             }
         }
@@ -616,6 +667,7 @@ class MboardService : InputMethodService() {
                 if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                     mode == Mode.KEYS && isInputViewShown
                 ) {
+                    invalidateStripPlan()
                     updateAuxiliary()
                 }
             }
@@ -676,6 +728,7 @@ class MboardService : InputMethodService() {
                 else -> defaultLayout
             }
         if (mode == Mode.KEYS && settings.suggestions) loadWords()
+        invalidateStripPlan()
         updateAuxiliary()
     }
 
@@ -729,29 +782,105 @@ class MboardService : InputMethodService() {
             StripPlanner.StripStatus.NO_MATCH -> getString(R.string.strip_no_match)
         }
 
-    private fun renderSuggestions(bar: LinearLayout) {
+    private fun renderSuggestions(
+        bar: LinearLayout,
+        prefetchedEditorText: StripPlanner.EditorText? = null,
+    ) {
         val strip = suggestionStrip ?: return
         if (bar.childCount != 1 || bar.getChildAt(0) !== strip) {
             bar.removeAllViews()
             bar.addView(strip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
         }
-        val plan =
-            stripPlanner.plan(
-                policy = stripPolicy(),
-                readEditor = ::readEditorText,
-                readAddresses = ::savedAddresses,
-                readPhrases = phrases::all,
-                emojiForWord = if (settings.emojiSuggestions) Emojis::forWord else null,
+        val policy = stripPolicy()
+        val state = words.state(language)
+        val fastPath = policy.numeric || !policy.suggestionsEnabled || state != WordSuggestions.State.READY || policy.password
+        val addresses = if (!fastPath) savedAddresses() else null
+        if (fastPath || (addresses != null && addresses.matches.isNotEmpty())) {
+            planRequestId++
+            lastPlannedSnapshot = null
+            val plan =
+                stripPlanner.plan(
+                    policy = policy,
+                    readEditor = { prefetchedEditorText ?: readEditorText() },
+                    readAddresses = { addresses ?: savedAddresses() },
+                    readPhrases = phrases::all,
+                    emojiForWord = if (settings.emojiSuggestions) Emojis::forWord else null,
+                )
+            val status = statusText(plan.status)
+            strip.render(
+                plan.suggestions,
+                plan.word,
+                editorGeneration,
+                if (plan.shieldNote) shieldNote(status) else status,
+                highlightFirst = plan.highlightFirst,
+                addresses = plan.addresses,
             )
-        val status = statusText(plan.status)
-        strip.render(
-            plan.suggestions,
-            plan.word,
-            editorGeneration,
-            if (plan.shieldNote) shieldNote(status) else status,
-            highlightFirst = plan.highlightFirst,
-            addresses = plan.addresses,
-        )
+            return
+        }
+        val editorText = prefetchedEditorText ?: readEditorText()
+        val phrasesList = phrases.all()
+        val emojiSuggestions = settings.emojiSuggestions
+        val snapshot =
+            PlanSnapshot(
+                generation = editorGeneration,
+                revision = stripRevision,
+                editorText = editorText,
+                languageCode = language.code,
+                dialect = policy.dialect,
+                autoCorrect = policy.autoCorrect,
+                useLearnedHistory = policy.useLearnedHistory,
+                arabizi = policy.arabizi,
+                arabiziReady = words.arabiziReady(),
+                shifted = policy.shifted,
+                capsLocked = policy.capsLocked,
+                emojiSuggestions = emojiSuggestions,
+                privateSession = privateSession,
+                phrases = phrasesList,
+            )
+        if (snapshot == lastPlannedSnapshot) return
+        lastPlannedSnapshot = snapshot
+        val requestId = ++planRequestId
+        val context = stripPlanner.context(editorText)
+        val touches = if (learningAllowed()) input.touchSamples(context) else emptyList()
+        val snapshotPolicy = policy.copy(touchesFor = { touches })
+        val generation = editorGeneration
+        val emojiFn = if (emojiSuggestions) Emojis::forWord else null
+        val isPassword = fieldPolicy.password
+        val isPrivate = privateSession
+        planExecutor.execute {
+            if (destroyed || requestId != planRequestId) return@execute
+            val plan =
+                stripPlanner.plan(
+                    context = context,
+                    policy = snapshotPolicy,
+                    readAddresses = { null },
+                    readPhrases = { phrasesList },
+                    emojiForWord = emojiFn,
+                )
+            if (destroyed || requestId != planRequestId) return@execute
+            val status = statusText(plan.status)
+            val renderedStatus =
+                if (plan.shieldNote) {
+                    when {
+                        isPassword -> getString(R.string.strip_note_password, status)
+                        isPrivate -> getString(R.string.strip_note_shield, status)
+                        else -> status
+                    }
+                } else {
+                    status
+                }
+            suggestionHandler.post {
+                if (destroyed || requestId != planRequestId || mode != Mode.KEYS) return@post
+                strip.render(
+                    plan.suggestions,
+                    plan.word,
+                    generation,
+                    renderedStatus,
+                    highlightFirst = plan.highlightFirst,
+                    addresses = plan.addresses,
+                )
+            }
+        }
     }
 
     /** The strip status says why history is off whenever the shield or a password field is active. */
@@ -762,7 +891,9 @@ class MboardService : InputMethodService() {
             else -> message
         }
 
-    private val rejectedCorrections = HashSet<String>()
+    private val rejectedCorrections: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet()
 
     private val editorPort =
         object : EditorPort {
@@ -774,6 +905,25 @@ class MboardService : InputMethodService() {
             override fun textBefore(count: Int) = ic?.getTextBeforeCursor(count, 0)?.toString()
 
             override fun textAfter(count: Int) = ic?.getTextAfterCursor(count, 0)?.toString()
+
+            override fun surroundingText(
+                beforeLength: Int,
+                afterLength: Int,
+            ): StripPlanner.EditorText {
+                val connection = ic ?: return StripPlanner.EditorText(null, null, hasEditor = false)
+                val surrounding =
+                    connection.getSurroundingText(beforeLength, afterLength, 0)
+                        ?: return StripPlanner.EditorText(null, null)
+                val start = surrounding.selectionStart
+                val end = surrounding.selectionEnd
+                if (start != end) return StripPlanner.EditorText(null, null, hasSelection = true)
+                val text = surrounding.text
+                if (start < 0 || start > text.length) return StripPlanner.EditorText(null, null)
+                return StripPlanner.EditorText(
+                    before = text.subSequence(0, start).toString(),
+                    after = text.subSequence(start, text.length).toString(),
+                )
+            }
 
             override fun commit(
                 text: String,
@@ -823,25 +973,29 @@ class MboardService : InputMethodService() {
 
     private fun keyStripVisible() = stripNeeded() && TrackpadService.connected?.isShowing != true
 
-    private fun updateAuxiliary() {
+    private fun updateAuxiliary(prefetchedEditorText: StripPlanner.EditorText? = null) {
         if (keyboard?.isCursorScrubbing == true) return
         val bar = auxiliary ?: return
         if (mode == Mode.KEYS) {
             val visible = keyStripVisible()
-            bar.visibility = if (visible) View.VISIBLE else View.GONE
+            val targetVisibility = if (visible) View.VISIBLE else View.GONE
+            if (bar.visibility != targetVisibility) bar.visibility = targetVisibility
             if (!visible && TrackpadService.connected?.isShowing == true) {
                 if (bar.childCount > 0) bar.removeAllViews()
                 return
             }
-            bar.layoutParams = bar.layoutParams.apply { height = ui.dp(Tokens.STRIP_HEIGHT) }
-            renderSuggestions(bar)
+            val targetHeight = ui.dp(Tokens.STRIP_HEIGHT)
+            if (bar.layoutParams.height != targetHeight) {
+                bar.layoutParams = bar.layoutParams.apply { height = targetHeight }
+            }
+            renderSuggestions(bar, prefetchedEditorText)
             return
         }
         bar.removeAllViews()
-        bar.layoutParams =
-            bar.layoutParams.apply {
-                height = ui.dp(if (mode == Mode.CALCULATOR) Tokens.PANEL_HEADER else Tokens.STRIP_HEIGHT)
-            }
+        val targetHeight = ui.dp(if (mode == Mode.CALCULATOR) Tokens.PANEL_HEADER else Tokens.STRIP_HEIGHT)
+        if (bar.layoutParams.height != targetHeight) {
+            bar.layoutParams = bar.layoutParams.apply { height = targetHeight }
+        }
         when (mode) {
             Mode.CALCULATOR -> {
                 val answer = Calculator.calculate(query)
@@ -950,8 +1104,15 @@ class MboardService : InputMethodService() {
             return null
         }
         val ic = currentInputConnection ?: return null
-        if (!ic.getSelectedText(0).isNullOrEmpty()) return null
-        val typed = ic.getTextBeforeCursor(100, 0)?.toString()?.takeLastWhile { !it.isWhitespace() && it != ',' } ?: return null
+        val surrounding = ic.getSurroundingText(100, 0, 0) ?: return null
+        if (surrounding.selectionStart != surrounding.selectionEnd) return null
+        val start = surrounding.selectionStart
+        if (start < 0 || start > surrounding.text.length) return null
+        val typed =
+            surrounding.text
+                .subSequence(0, start)
+                .toString()
+                .takeLastWhile { !it.isWhitespace() && it != ',' }
         val matches =
             phrases
                 .all()
@@ -1088,6 +1249,7 @@ class MboardService : InputMethodService() {
         } else if (keyboard?.capsLocked != true) {
             keyboard?.shifted = false
         }
+        invalidateStripPlan()
         updateAuxiliary()
         // Some editors publish surrounding text after commitText returns, just like ordinary typing.
         suggestionHandler.removeCallbacks(refreshSuggestions)
@@ -1286,13 +1448,19 @@ class MboardService : InputMethodService() {
         val kv = keyboard ?: return
         val pickedTail = input.beginKey(key, key in setOf(Keys.SHIFT, Keys.SYMBOLS, Keys.MORE_SYMBOLS, Keys.LETTERS, Keys.PAD))
         pressDeleted = null
-        if (key == Keys.BACKSPACE && ic.getSelectedText(0).isNullOrEmpty() && input.undoCorrection() != null) {
+        if (key == Keys.BACKSPACE && input.lastCorrection != null && ic.getSelectedText(0).isNullOrEmpty() &&
+            input.undoCorrection() != null
+        ) {
             lastShift = 0L
+            invalidateStripPlan()
             updateAuxiliary()
             return
         }
         if (key != Keys.SHIFT) input.forgetCorrection()
-        if (key in InputController.SEPARATORS) input.beforeSeparator(key)
+        if (key in InputController.SEPARATORS) {
+            input.beforeSeparator(key)
+            invalidateStripPlan()
+        }
         when (key) {
             Keys.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
@@ -1316,11 +1484,25 @@ class MboardService : InputMethodService() {
 
             Keys.BACKSPACE -> {
                 pressDeleted = null
-                if (!ic.getSelectedText(0).isNullOrEmpty()) {
+                val surrounding = ic.getSurroundingText(2, 0, 0)
+                val hasSelection =
+                    if (surrounding != null) {
+                        surrounding.selectionStart != surrounding.selectionEnd
+                    } else {
+                        !ic.getSelectedText(0).isNullOrEmpty()
+                    }
+                if (hasSelection) {
                     input.finishComposing()
                     ic.commitText("", 1)
                 } else {
-                    val before = ic.getTextBeforeCursor(2, 0)?.toString()
+                    val before =
+                        if (surrounding != null && surrounding.selectionStart in 1..surrounding.text.length) {
+                            surrounding.text.subSequence(0, surrounding.selectionStart).toString()
+                        } else if (surrounding == null) {
+                            ic.getTextBeforeCursor(2, 0)?.toString()
+                        } else {
+                            null
+                        }
                     if (!before.isNullOrEmpty()) {
                         pressDeleted = before.substring(before.offsetByCodePoints(before.length, -1))
                     }

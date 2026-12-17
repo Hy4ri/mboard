@@ -23,6 +23,14 @@ object Emojis {
 
     @Volatile private var emojiTexts: Set<String> = emptySet()
 
+    @Volatile private var exactNameMap: Map<String, String> = emptyMap()
+
+    @Volatile private var tokenBestMap: Map<String, String> = emptyMap()
+
+    @Volatile private var aliasBestMap: Map<String, String> = emptyMap()
+
+    private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
+
     val ready get() = cache != null
 
     fun cached(): List<Emoji> = cache.orEmpty()
@@ -44,8 +52,34 @@ object Emojis {
                         }
                     }.toList()
                     .also { list ->
-                        index = list.map { Indexed(it, tokenize(it.name).toSet()) }
+                        val indexed = list.map { Indexed(it, tokenize(it.name).toSet()) }
+                        val exact = HashMap<String, String>(list.size)
+                        val tokenBest = HashMap<String, Emoji>(list.size * 2)
+                        for (item in indexed) {
+                            exact.putIfAbsent(item.emoji.name, item.emoji.text)
+                            for (token in item.tokens) {
+                                val prev = tokenBest[token]
+                                if (prev == null || item.emoji.name.length < prev.name.length) {
+                                    tokenBest[token] = item.emoji
+                                }
+                            }
+                        }
+                        val aliasBest = HashMap<String, String>(aliases.size)
+                        for ((aliasKey, wanted) in aliases) {
+                            val match =
+                                wanted.firstNotNullOfOrNull { exact[it] }
+                                    ?: indexed
+                                        .filter { item -> wanted.any { it in item.tokens } }
+                                        .minByOrNull { it.emoji.name.length }
+                                        ?.emoji
+                                        ?.text
+                            if (match != null) aliasBest[aliasKey] = match
+                        }
+                        index = indexed
                         emojiTexts = list.mapTo(HashSet(list.size)) { it.text }
+                        exactNameMap = exact
+                        tokenBestMap = tokenBest.mapValues { it.value.text }
+                        aliasBestMap = aliasBest
                         cache = list
                     }
             }
@@ -81,23 +115,18 @@ object Emojis {
 
     /** Best emoji for a whole typed word ("fire" → 🔥), or null. Exact names win, then the shortest name. */
     fun forWord(word: String): String? {
+        if (cache == null) return null
         val key = tokenize(word).singleOrNull() ?: return null
         // Short words only match through an explicit alias ("ok"), never by loose name tokens.
         if ((key.length < 3 && key !in aliases) || key.all { it.isDigit() }) return null
-        val items = index ?: return null
-        val wanted = aliases[key] ?: listOf(key)
-        wanted.forEach { w -> items.firstOrNull { it.emoji.name == w }?.let { return it.emoji.text } }
-        return items
-            .filter { item -> wanted.any { it in item.tokens } }
-            .minByOrNull { it.emoji.name.length }
-            ?.emoji
-            ?.text
+        if (key in aliases) return aliasBestMap[key]
+        return exactNameMap[key] ?: tokenBestMap[key]
     }
 
     private fun tokenize(value: String): List<String> =
         normalizeSearch(value)
             .lowercase(Locale.ROOT)
-            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .split(NON_WORD)
             .filter { it.isNotEmpty() }
 
     private fun normalizeSearch(value: String): String =

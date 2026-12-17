@@ -11,11 +11,13 @@ class PredictionTrail {
     private val transitions = LinkedHashSet<List<String>>()
     private var expected: List<String>? = null
 
+    @Synchronized
     fun reset() {
         transitions.clear()
         expected = null
     }
 
+    @Synchronized
     fun record(
         context: List<String>,
         word: String,
@@ -37,6 +39,7 @@ class PredictionTrail {
     /** Prefer unseen continuations; if the finite pool is exhausted, offer the least recent
      * repeated transition rather than blanking the strip or discarding the entire trail.
      */
+    @Synchronized
     fun filter(
         context: List<String>,
         candidates: List<String>,

@@ -35,7 +35,10 @@ class SuggestionStrip(
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
     private val buttons = ArrayList<Button>(3)
+    private val buttonHighlighted = BooleanArray(3)
+    private val buttonAddresses = BooleanArray(3)
     private var shown = emptyList<String>()
+    private var shownMessage: String? = null
 
     init {
         orientation = HORIZONTAL
@@ -110,20 +113,33 @@ class SuggestionStrip(
                 "first suggestion rendered: count=${visible.size} elapsedRealtime=${SystemClock.elapsedRealtime()} uptimeMillis=${SystemClock.uptimeMillis()}",
             )
         }
-        status.text = message
-        status.tooltipText = message
-        status.visibility = if (visible.isEmpty()) VISIBLE else GONE
+        if (shownMessage != message) {
+            shownMessage = message
+            status.text = message
+            status.tooltipText = message
+        }
+        val statusVisibility = if (visible.isEmpty()) VISIBLE else GONE
+        if (status.visibility != statusVisibility) status.visibility = statusVisibility
         buttons.forEachIndexed { index, button ->
             val rank = SLOT_ORDER[index]
             val word = visible.getOrNull(rank)
             choices[index] = word?.let { Choice(it, prefix, editor) }
             val correction = highlightFirst && rank == 0 && word != null
-            button.text = word.orEmpty()
-            button.setTextColor(if (correction) ui.accentInk else ui.text)
-            button.typeface = if (correction) MEDIUM else android.graphics.Typeface.DEFAULT
-            button.ellipsize = if (addresses) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
-            button.background = ui.keyChip(if (correction) ui.accentContainer else ui.surface)
-            button.tooltipText = word
+            val display = word.orEmpty()
+            if (button.text != display) {
+                button.text = display
+                button.tooltipText = word
+            }
+            if (buttonHighlighted[index] != correction) {
+                buttonHighlighted[index] = correction
+                button.setTextColor(if (correction) ui.accentInk else ui.text)
+                button.typeface = if (correction) MEDIUM else android.graphics.Typeface.DEFAULT
+                button.background = ui.keyChip(if (correction) ui.accentContainer else ui.surface)
+            }
+            if (buttonAddresses[index] != addresses) {
+                buttonAddresses[index] = addresses
+                button.ellipsize = if (addresses) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+            }
             if (changed && word != null) {
                 button.animate().cancel()
                 button.alpha = ui.disabledAlpha
@@ -145,8 +161,10 @@ class SuggestionStrip(
                         }
                     context.getString(res, it)
                 }
-            button.visibility = if (word == null) GONE else VISIBLE
-            button.isEnabled = word != null
+            val buttonVisibility = if (word == null) GONE else VISIBLE
+            if (button.visibility != buttonVisibility) button.visibility = buttonVisibility
+            val enabled = word != null
+            if (button.isEnabled != enabled) button.isEnabled = enabled
             if (word == null) pressedChoices[index] = null
         }
     }

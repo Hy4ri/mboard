@@ -67,6 +67,7 @@ class UserWords
             var used: Long,
         )
 
+        private val lock = Any()
         private val prefs = context.getSharedPreferences("user_words", Context.MODE_PRIVATE)
         private val loaded = HashMap<Language, TreeMap<String, Word>>()
         private val loadedPairs = HashMap<Language, PairTable>()
@@ -196,22 +197,33 @@ class UserWords
             corrected: String,
         ) = "${key(typed)}\t${key(corrected)}"
 
+        /** Warm the in-memory tables for [language] off the main thread so the first keystroke does not parse JSON. */
+        fun preload(language: Language) {
+            synchronized(lock) {
+                words(language)
+                pairs(language)
+                rejections(language)
+            }
+        }
+
         /** Records [word], and that it followed [previous] when the two sit in one sentence. */
         fun record(
             word: String,
             previous: String?,
             language: Language,
         ) {
-            if (!pairable(word)) return
-            val wordKey = key(word)
-            if (word.length >= 2) {
-                bumpWord(words(language), wordKey, word)
-                dirtyWords.add(language)
-            }
-            // Single letters still pair: "I" → "am", "a" → "lot".
-            if (previous != null && pairable(previous)) {
-                bumpPair(pairs(language), key(previous), wordKey, word)
-                dirtyPairs.add(language)
+            synchronized(lock) {
+                if (!pairable(word)) return
+                val wordKey = key(word)
+                if (word.length >= 2) {
+                    bumpWord(words(language), wordKey, word)
+                    dirtyWords.add(language)
+                }
+                // Single letters still pair: "I" → "am", "a" → "lot".
+                if (previous != null && pairable(previous)) {
+                    bumpPair(pairs(language), key(previous), wordKey, word)
+                    dirtyPairs.add(language)
+                }
             }
         }
 
@@ -270,54 +282,59 @@ class UserWords
             corrected: String,
             language: Language,
         ) {
-            if (!validRejectionString(typed) || !validRejectionString(corrected)) return
-            val kTyped = key(typed)
-            val kCorrected = key(corrected)
-            if (kTyped == kCorrected) return
+            synchronized(lock) {
+                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
+                val kTyped = key(typed)
+                val kCorrected = key(corrected)
+                if (kTyped == kCorrected) return
 
-            val k = rejectionKey(typed, corrected)
-            val map = rejections(language)
-            val entry = map.getOrPut(k) { Rejection(typed, corrected, 0) }
-            entry.used = ++clock
-            while (map.size > REJECTION_LIMIT) {
-                var oldestKey: String? = null
-                var oldestUsed = Long.MAX_VALUE
-                for ((entryKey, rej) in map) {
-                    if (oldestKey == null || rej.used < oldestUsed) {
-                        oldestKey = entryKey
-                        oldestUsed = rej.used
+                val k = rejectionKey(typed, corrected)
+                val map = rejections(language)
+                val entry = map.getOrPut(k) { Rejection(typed, corrected, 0) }
+                entry.used = ++clock
+                while (map.size > REJECTION_LIMIT) {
+                    var oldestKey: String? = null
+                    var oldestUsed = Long.MAX_VALUE
+                    for ((entryKey, rej) in map) {
+                        if (oldestKey == null || rej.used < oldestUsed) {
+                            oldestKey = entryKey
+                            oldestUsed = rej.used
+                        }
                     }
+                    if (oldestKey == null) break
+                    map.remove(oldestKey)
                 }
-                if (oldestKey == null) break
-                map.remove(oldestKey)
+                dirtyRejections.add(language)
             }
-            dirtyRejections.add(language)
         }
 
         fun rejects(
             typed: String,
             corrected: String,
             language: Language,
-        ): Boolean {
-            if (!validRejectionString(typed) || !validRejectionString(corrected)) return false
-            val kTyped = key(typed)
-            val kCorrected = key(corrected)
-            if (kTyped == kCorrected) return false
-            return rejections(language).containsKey(rejectionKey(typed, corrected))
-        }
+        ): Boolean =
+            synchronized(lock) {
+                if (!validRejectionString(typed) || !validRejectionString(corrected)) return false
+                val kTyped = key(typed)
+                val kCorrected = key(corrected)
+                if (kTyped == kCorrected) return false
+                rejections(language).containsKey(rejectionKey(typed, corrected))
+            }
 
         fun acceptCorrection(
             typed: String,
             corrected: String,
             language: Language,
         ) {
-            if (!validRejectionString(typed) || !validRejectionString(corrected)) return
-            val kTyped = key(typed)
-            val kCorrected = key(corrected)
-            if (kTyped == kCorrected) return
-            val map = rejections(language)
-            if (map.remove(rejectionKey(typed, corrected)) != null) {
-                dirtyRejections.add(language)
+            synchronized(lock) {
+                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
+                val kTyped = key(typed)
+                val kCorrected = key(corrected)
+                if (kTyped == kCorrected) return
+                val map = rejections(language)
+                if (map.remove(rejectionKey(typed, corrected)) != null) {
+                    dirtyRejections.add(language)
+                }
             }
         }
 
@@ -325,37 +342,39 @@ class UserWords
         fun next(
             previous: String,
             language: Language,
-        ): Map<String, Int> {
-            if (previous.isEmpty()) return emptyMap()
-            val followers = pairs(language).byPrev[key(previous)] ?: return emptyMap()
-            return topTrusted(followers.values)
-        }
+        ): Map<String, Int> =
+            synchronized(lock) {
+                if (previous.isEmpty()) return emptyMap()
+                val followers = pairs(language).byPrev[key(previous)] ?: return emptyMap()
+                topTrusted(followers.values)
+            }
 
         /** A word typed often enough that auto-correction should leave it alone. */
         fun knows(
             word: String,
             language: Language,
-        ) = (words(language)[key(word)]?.count ?: 0) >= TRUSTED
+        ): Boolean = synchronized(lock) { (words(language)[key(word)]?.count ?: 0) >= TRUSTED }
 
         /** Trusted learned words longer than [typed] that start with it, with how often they were typed. */
         fun completions(
             typed: String,
             language: Language,
-        ): Map<String, Int> {
-            if (typed.isEmpty()) return emptyMap()
-            val prefix = key(typed)
-            // TreeMap order keeps all keys strictly longer than prefix with the same prefix contiguous.
-            val tail = words(language).tailMap(prefix, false)
-            val top = ArrayList<Word>(TOP_LIMIT)
-            for ((k, w) in tail) {
-                if (!k.startsWith(prefix)) break
-                if (w.count >= TRUSTED) insertTop(top, w)
+        ): Map<String, Int> =
+            synchronized(lock) {
+                if (typed.isEmpty()) return emptyMap()
+                val prefix = key(typed)
+                // TreeMap order keeps all keys strictly longer than prefix with the same prefix contiguous.
+                val tail = words(language).tailMap(prefix, false)
+                val top = ArrayList<Word>(TOP_LIMIT)
+                for ((k, w) in tail) {
+                    if (!k.startsWith(prefix)) break
+                    if (w.count >= TRUSTED) insertTop(top, w)
+                }
+                if (top.isEmpty()) return emptyMap()
+                val result = LinkedHashMap<String, Int>(top.size)
+                for (w in top) result[w.display] = w.count
+                result
             }
-            if (top.isEmpty()) return emptyMap()
-            val result = LinkedHashMap<String, Int>(top.size)
-            for (w in top) result[w.display] = w.count
-            return result
-        }
 
         private fun topTrusted(candidates: Collection<Word>): Map<String, Int> {
             val top = ArrayList<Word>(TOP_LIMIT)
@@ -383,24 +402,26 @@ class UserWords
             }
         }
 
-        fun size() = Languages.ALL.sumOf { words(it).size }
+        fun size() = synchronized(lock) { Languages.ALL.sumOf { words(it).size } }
 
         fun save() {
-            if (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty()) return
-            val edit = prefs.edit()
-            for (language in dirtyWords) {
-                loaded[language]?.let { edit.putString(pref(language), jsonWords(it)) }
+            synchronized(lock) {
+                if (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty()) return
+                val edit = prefs.edit()
+                for (language in dirtyWords) {
+                    loaded[language]?.let { edit.putString(pref(language), jsonWords(it)) }
+                }
+                for (language in dirtyPairs) {
+                    loadedPairs[language]?.let { edit.putString(pairPref(language), jsonPairs(it)) }
+                }
+                for (language in dirtyRejections) {
+                    loadedRejections[language]?.let { edit.putString(rejectionPref(language), jsonRejections(it)) }
+                }
+                edit.apply()
+                dirtyWords.clear()
+                dirtyPairs.clear()
+                dirtyRejections.clear()
             }
-            for (language in dirtyPairs) {
-                loadedPairs[language]?.let { edit.putString(pairPref(language), jsonPairs(it)) }
-            }
-            for (language in dirtyRejections) {
-                loadedRejections[language]?.let { edit.putString(rejectionPref(language), jsonRejections(it)) }
-            }
-            edit.apply()
-            dirtyWords.clear()
-            dirtyPairs.clear()
-            dirtyRejections.clear()
         }
 
         private fun jsonWords(map: Map<String, Word>): String {
@@ -441,13 +462,15 @@ class UserWords
         }
 
         fun clear() {
-            loaded.clear()
-            loadedPairs.clear()
-            loadedRejections.clear()
-            dirtyWords.clear()
-            dirtyPairs.clear()
-            dirtyRejections.clear()
-            prefs.edit().clear().apply()
+            synchronized(lock) {
+                loaded.clear()
+                loadedPairs.clear()
+                loadedRejections.clear()
+                dirtyWords.clear()
+                dirtyPairs.clear()
+                dirtyRejections.clear()
+                prefs.edit().clear().apply()
+            }
         }
 
         private companion object {
