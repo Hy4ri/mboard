@@ -540,8 +540,36 @@ class SetupActivity : Activity() {
             column,
             components.note(getString(R.string.typing_note)),
         )
+        column.addView(components.section(getString(R.string.section_languages)))
+        val enabledLanguages = settings.enabledLanguages
+        val canDisableLanguage = enabledLanguages.size > 1
+        Languages.ALL.forEach { lang ->
+            val enabled = lang in enabledLanguages
+            val isLastEnabled = enabled && !canDisableLanguage
+            val summary =
+                if (isLastEnabled) {
+                    getString(R.string.language_last_enabled_summary)
+                } else {
+                    getString(R.string.language_toggle_summary, lang.localizedName(this))
+                }
+            components.add(
+                column,
+                components
+                    .toggle(
+                        lang.label,
+                        summary,
+                        enabled,
+                    ) { checked ->
+                        if (settings.setLanguageEnabled(lang, checked)) {
+                            render()
+                        } else {
+                            render()
+                        }
+                    }.also { ui.setEnabledLook(it, !isLastEnabled) },
+            )
+        }
         column.addView(components.section(getString(R.string.section_input_assistance)))
-        val langNames = joinLanguageLabels(this, Languages.ALL.map { it.localizedName(this) })
+        val langNames = joinLanguageLabels(this, enabledLanguages.map { it.localizedName(this) })
         val suggestionsOn = settings.suggestions
         val requiresSuggestions = getString(R.string.typing_requires_suggestions)
         components.add(

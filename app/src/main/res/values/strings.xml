@@ -118,6 +118,9 @@
 
     <!-- Settings: Typing -->
     <string name="typing_note">Helpful when you want it. Bundled dictionaries plus, if you allow it, words you type, kept on this device.</string>
+    <string name="section_languages">LANGUAGES</string>
+    <string name="language_toggle_summary">%1$s · shown on the globe key</string>
+    <string name="language_last_enabled_summary">At least one language must stay on</string>
     <string name="section_input_assistance">INPUT ASSISTANCE</string>
     <string name="typing_suggestions_title">Word suggestions</string>
     <string name="typing_suggestions_summary">%1$s · tap to complete</string>

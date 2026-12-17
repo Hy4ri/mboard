@@ -299,7 +299,14 @@ object Languages {
 
     fun byCode(code: String?) = ALL.firstOrNull { it.code == code } ?: ALL.first()
 
-    fun next(current: Language) = ALL[(ALL.indexOf(current) + 1) % ALL.size]
+    fun next(
+        current: Language,
+        enabled: List<Language> = ALL,
+    ): Language {
+        val list = enabled.filter { it in ALL }.ifEmpty { ALL }
+        val index = list.indexOf(current)
+        return if (index < 0) list.first() else list[(index + 1) % list.size]
+    }
 
     /** Settings copy: "English + العربية". */
     val labels get() = ALL.joinToString(" + ") { it.label }

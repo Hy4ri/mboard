@@ -113,6 +113,9 @@
 
     <!-- Settings: Typing -->
     <string name="typing_note">مساعدة عند الحاجة. قواميس مدمجة، مع تعلّم الكلمات التي تكتبها عند السماح بذلك، محفوظة على جهازك فقط.</string>
+    <string name="section_languages">اللغات</string>
+    <string name="language_toggle_summary">%1$s · تظهر على زر الكرة الأرضية</string>
+    <string name="language_last_enabled_summary">يجب إبقاء لغة واحدة على الأقل مفعّلة</string>
     <string name="section_input_assistance">مساعدة الكتابة</string>
     <string name="typing_suggestions_title">اقتراحات الكلمات</string>
     <string name="typing_suggestions_summary">%1$s · اضغط للإكمال</string>
