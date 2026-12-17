@@ -89,6 +89,8 @@ class SetupActivity : Activity() {
         }
         draft = if (passwordPlayground) "" else savedInstanceState?.getString("draft").orEmpty()
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
+        learnedWordsLanguage =
+            Languages.ALL.firstOrNull { it.code == savedInstanceState?.getString("learned_words_lang") } ?: Languages.ENGLISH
         savedInstanceState
             ?.getStringArrayList("navigation")
             ?.mapNotNull { name ->
@@ -124,6 +126,7 @@ class SetupActivity : Activity() {
         outState.putString("draft", if (passwordPlayground) "" else draft)
         outState.putInt("field_type", fieldType)
         outState.putString("page", page.name)
+        outState.putString("learned_words_lang", learnedWordsLanguage.code)
         outState.putStringArrayList("navigation", ArrayList(navigation.map { it.name }))
         super.onSaveInstanceState(outState)
     }
