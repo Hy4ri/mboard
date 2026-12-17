@@ -56,9 +56,9 @@ def old_curated(path):
     return rows
 
 
-def jordanian_next(assets, width, source_dir=None):
+def jordanian_next(assets, width, source_dir=None, next_rows=30000, context_rows=60000):
     rows = {}
-    for name, limit in (("next_jo.tsv", 30000), ("context_jo.tsv", 60000)):
+    for name, limit in (("next_jo.tsv", next_rows), ("context_jo.tsv", context_rows)):
         for ctx, total, words in read_rows(os.path.join(source_dir or os.path.join(HERE, "out_jo"), name), limit, width):
             counts = {}
             for item in words:
@@ -145,15 +145,33 @@ def main():
     ap.add_argument("--context-rows", type=int, default=60000)
     ap.add_argument("--width", type=int, default=8)
     ap.add_argument("--dialect-source", default=os.path.join(HERE, "out_jo"))
+    ap.add_argument("--en-source", default=os.path.join(HERE, "out_en"))
+    ap.add_argument("--ar-source", default=os.path.join(HERE, "out_ar"))
+    ap.add_argument("--only-continuations", action="store_true", help="Refresh next_* and context_* (and jordanian_next.tsv unless --skip-jordanian-next) only")
+    ap.add_argument("--skip-jordanian-next", action="store_true", help="Keep existing jordanian_next.tsv unchanged in --only-continuations mode")
     ap.add_argument("--only-english-words", action="store_true", help="Refresh English vocabulary only; preserve all continuation and Arabic assets")
     ap.add_argument("--only-jordanian-next", action="store_true", help="Refresh continuation counts only; preserve lexical spelling guards")
     ap.add_argument("--only-arabic-stem", action="store_true", help="Copy/prune only stem_next_{ar,jo}.tsv into assets; preserve all other assets")
     ap.add_argument("--stem-source-ar", default=os.path.join(HERE, "out_ar"))
     ap.add_argument("--stem-source-jo", default=os.path.join(HERE, "out_jo_split"))
     a = ap.parse_args()
-    exclusive_modes = [a.only_english_words, a.only_jordanian_next, a.only_arabic_stem]
+    exclusive_modes = [a.only_continuations, a.only_english_words, a.only_jordanian_next, a.only_arabic_stem]
     if sum(1 for m in exclusive_modes if m) > 1:
         ap.error("choose only one asset-only mode")
+    if a.only_continuations:
+        for code, src in (("en", a.en_source), ("ar", a.ar_source)):
+            write_rows(os.path.join(a.assets, f"next_{code}.tsv"), read_rows(os.path.join(src, f"next_{code}.tsv"), a.next_rows, a.width))
+            write_rows(
+                os.path.join(a.assets, f"context_{code}.tsv"),
+                read_rows(os.path.join(src, f"context_{code}.tsv"), a.context_rows, a.width),
+            )
+        jo_msg = "unchanged"
+        if not a.skip_jordanian_next:
+            jo = jordanian_next(a.assets, a.width, a.dialect_source, a.next_rows, a.context_rows)
+            write_rows(os.path.join(a.assets, "jordanian_next.tsv"), jo)
+            jo_msg = str(len(jo))
+        print(f"continuations updated (next={a.next_rows}, context={a.context_rows}, width={a.width}, jo={jo_msg})")
+        return
     if a.only_arabic_stem:
         ar_rows = read_rows(os.path.join(a.stem_source_ar, "stem_next_ar.tsv"), a.next_rows, a.width)
         jo_rows = read_rows(os.path.join(a.stem_source_jo, "stem_next_jo.tsv"), a.next_rows, a.width)
