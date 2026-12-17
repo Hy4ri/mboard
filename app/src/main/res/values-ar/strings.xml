@@ -11,6 +11,7 @@
     <string name="action_cancel">إلغاء</string>
     <string name="action_close">إغلاق</string>
     <string name="action_delete">حذف</string>
+    <string name="action_save">حفظ</string>
     <string name="action_apply">تطبيق</string>
     <string name="action_default">افتراضي</string>
     <string name="action_undo">تراجع</string>
@@ -24,6 +25,7 @@
     <string name="page_appearance">المظهر</string>
     <string name="page_typing">الكتابة</string>
     <string name="page_privacy">الحافظة والخصوصية</string>
+    <string name="page_learned_words">الكلمات المتعلَّمة</string>
     <string name="page_phrases">العبارات المحفوظة</string>
     <string name="page_playground">جرّب لوحة المفاتيح</string>
     <string name="page_about">عن mboard</string>
@@ -148,6 +150,30 @@
     <string name="section_private_input">الكتابة الخاصة</string>
     <string name="privacy_shield_note">يُفعّل درع لوحة المفاتيح جلسة خاصة للتطبيق الحالي (وتنتهي تلقائياً عند الانتقال إلى تطبيق آخر): يتوقف حفظ الحافظة وتعلُّم الكلمات وسجل الرموز التعبيرية، ويبقى السجل الشخصي مخفياً. تُحمى حقول كلمات المرور وحقول التصفح الخاص تلقائياً دون تعطيل اللصق أو سجل الحافظة. كما تُخفى فقاعات معاينة المفاتيح في حقول كلمات المرور المقنَّعة.</string>
     <string name="section_clear_data">مسح البيانات المحلية</string>
+    <string name="privacy_learned_words_summary">استعراض الكلمات أو تعديلها أو حذفها حسب اللغة</string>
+    <string name="learned_words_off_note">التعلّم متوقف. الكلمات المحفوظة لا تزال تظهر في الاقتراحات.</string>
+    <string name="learned_words_search_hint">ابحث في الكلمات</string>
+    <string name="learned_words_search_a11y">البحث في الكلمات المتعلَّمة</string>
+    <string name="learned_words_loading">جارٍ تحميل الكلمات…</string>
+    <string name="learned_words_empty">لا توجد كلمات متعلَّمة باللغة %s بعد</string>
+    <string name="learned_words_no_match">لا توجد كلمات تطابق \'%s\'</string>
+    <plurals name="learned_words_count">
+        <item quantity="zero">كُتبت %d مرة</item>
+        <item quantity="one">كُتبت مرة واحدة</item>
+        <item quantity="two">كُتبت مرتين</item>
+        <item quantity="few">كُتبت %d مرات</item>
+        <item quantity="many">كُتبت %d مرة</item>
+        <item quantity="other">كُتبت %d مرة</item>
+    </plurals>
+    <string name="learned_words_not_suggested">كُتبت مرة واحدة · لا تُقترح بعد</string>
+    <string name="learned_words_delete_a11y">حذف %s</string>
+    <string name="learned_words_delete_title">حذف \'%s\'؟</string>
+    <string name="learned_words_delete_body">ستُزال من الاقتراحات، ويمكن تعلّمها مجدداً عند كتابتها مرة أخرى.</string>
+    <string name="learned_words_edit_title">تعديل الكلمة</string>
+    <string name="learned_words_edit_hint">تهجئة الكلمة</string>
+    <string name="learned_words_edit_invalid">من 2 إلى 32 حرفاً، بدون أرقام أو مسافات</string>
+    <string name="learned_words_merged_toast">دُمجت مع الكلمة الموجودة \'%s\'</string>
+    <string name="learned_words_missing_toast">الكلمة لم تعد موجودة في القائمة</string>
     <string name="privacy_delete_words_title">حذف الكلمات المتعلَّمة</string>
     <plurals name="privacy_delete_words_summary">
         <item quantity="zero">لا توجد كلمات متعلَّمة من كتابتك، مع ثنائيات الكلمات التالية والتصحيحات المرفوضة</item>
