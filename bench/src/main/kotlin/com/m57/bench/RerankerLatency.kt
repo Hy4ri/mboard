@@ -6,16 +6,16 @@ import java.io.File
 /** Standalone warmed desktop inference probe, not Android main-thread timing. */
 fun main(args: Array<String>) {
     val assets = File(args.firstOrNull() ?: "../app/src/main/assets")
-    for (language in listOf("en", "ar", "jo")) {
+    for (language in listOf("en", "ar", "jo", "es")) {
         val file = File(assets, "rerank_$language.bin")
         val openStart = System.nanoTime()
         val model = NeuralReranker.readMapped(file)
         val openMs = (System.nanoTime() - openStart) / 1e6
         val contexts =
-            if (language == "en") {
-                listOf(listOf("I", "want"), listOf("in", "the"), listOf("have", "a"), emptyList())
-            } else {
-                listOf(listOf("أنا", "لا"), listOf("من", "هذا"), listOf("بدي", "اروح"), emptyList())
+            when (language) {
+                "en" -> listOf(listOf("I", "want"), listOf("in", "the"), listOf("have", "a"), emptyList())
+                "es" -> listOf(listOf("cómo", "está"), listOf("en", "la"), listOf("no", "es"), emptyList())
+                else -> listOf(listOf("أنا", "لا"), listOf("من", "هذا"), listOf("بدي", "اروح"), emptyList())
             }
         // 64 known candidates, two projections per lookup. Production prediction makes at most
         // two projections (context sources + common fallback); completion makes one.
