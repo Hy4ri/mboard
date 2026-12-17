@@ -98,12 +98,12 @@ val compileTables = tasks.register("compileTables") {
 android.sourceSets.getByName("main").assets.directories.add(compiledTables.get().asFile.path)
 tasks.named("preBuild").configure { dependsOn(compileTables) }
 // Do not ship both representations of these tables.
-android.androidResources.ignoreAssetsPatterns.addAll(listOf("next_en.tsv", "next_ar.tsv", "context_en.tsv", "context_ar.tsv", "jordanian_next.tsv"))
+android.androidResources.ignoreAssetsPatterns.addAll(listOf("next_en.tsv", "next_ar.tsv", "next_es.tsv", "context_en.tsv", "context_ar.tsv", "context_es.tsv", "jordanian_next.tsv"))
 // Keep neural LM binaries uncompressed so AssetManager.openFd() can mmap them zero-copy.
-android.androidResources.noCompress.addAll(listOf("rerank_en.bin", "rerank_ar.bin", "rerank_jo.bin"))
+android.androidResources.noCompress.addAll(listOf("rerank_en.bin", "rerank_ar.bin", "rerank_jo.bin", "rerank_es.bin"))
 
 val compileWords = tasks.register("compileWords") {
-    val sources = fileTree("src/main/assets") { include("words_en.tsv", "words_ar.tsv") }
+    val sources = fileTree("src/main/assets") { include("words_en.tsv", "words_ar.tsv", "words_es.tsv") }
     val destination = layout.buildDirectory.dir("generated/wordAssets").get().asFile
     inputs.files(sources)
     outputs.dir(destination)
@@ -205,4 +205,4 @@ val compileWords = tasks.register("compileWords") {
 }
 android.sourceSets.getByName("main").assets.directories.add(layout.buildDirectory.dir("generated/wordAssets").get().asFile.path)
 tasks.named("preBuild").configure { dependsOn(compileWords) }
-android.androidResources.ignoreAssetsPatterns.addAll(listOf("words_en.tsv", "words_ar.tsv"))
+android.androidResources.ignoreAssetsPatterns.addAll(listOf("words_en.tsv", "words_ar.tsv", "words_es.tsv"))

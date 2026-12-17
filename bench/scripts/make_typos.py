@@ -46,6 +46,13 @@ AR_ROWS = [
     ("ذئءؤرىةوزظد", 0.0),
 ]
 
+# Spanish layout: dedicated ñ on row 2 (10 keys, flush with row 1)
+ES_ROWS = [
+    ("qwertyuiop", 0.0),
+    ("asdfghjklñ", 0.0),
+    ("zxcvbnm", 1.5),
+]
+
 
 def build_key_positions(layout_rows):
     """
@@ -62,8 +69,10 @@ def build_key_positions(layout_rows):
 
 EN_POSITIONS = build_key_positions(EN_ROWS)
 AR_POSITIONS = build_key_positions(AR_ROWS)
+ES_POSITIONS = build_key_positions(ES_ROWS)
+ES_FOLD_MAP = str.maketrans("áéíóúüÁÉÍÓÚÜ", "aeiouuAEIOUU")
 
-# Actual keyboard layouts from Languages.kt (Languages.ENGLISH and Languages.ARABIC).
+# Actual keyboard layouts from Languages.kt (Languages.ENGLISH, Languages.ARABIC, and Languages.SPANISH).
 # Provenance: Languages.kt commit fadbdb2eb42a8978b1d6fdd925c8069eff45ee0e sha256 e08e06e71306860138310d3464bc583314f7098c96466b3cdf14094ecb2364ae
 TOUCH_LAYOUT_SPECS = {
     "en": {
@@ -81,6 +90,14 @@ TOUCH_LAYOUT_SPECS = {
             list("ذئءؤرىةوزظد") + ["BACKSPACE"],
         ],
         "stretch": True,
+    },
+    "es": {
+        "rows": [
+            list("qwertyuiop"),
+            list("asdfghjklñ"),
+            ["SHIFT"] + list("zxcvbnm") + ["BACKSPACE"],
+        ],
+        "stretch": False,
     },
 }
 
@@ -254,14 +271,19 @@ def get_adjacent_key(char, positions, rng, sigma_x=TOUCH_SIGMA_X, sigma_y=TOUCH_
 RE_EN_PUNCT = re.compile(r"[^a-zA-Z\s]")
 # Arabic: punctuation stripped (keep arabic letters and spaces)
 RE_AR_PUNCT = re.compile(r"[^\u0600-\u06FF\s]")
+RE_ES_PUNCT = re.compile(r"[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ\s]")
 
 RE_EN_WORD = re.compile(r"^[a-zA-Z]{3,}$")
 RE_AR_WORD = re.compile(r"^[\u0621-\u064A]{3,}$")
+RE_ES_WORD = re.compile(r"^[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]{3,}$")
+RE_ES_ACCENT_WORD = re.compile(r"^[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]{2,}$")
 
 
 def clean_context_word(word, lang):
     if lang == "en":
         cleaned = RE_EN_PUNCT.sub("", word).lower().strip()
+    elif lang == "es":
+        cleaned = RE_ES_PUNCT.sub("", word).lower().strip()
     else:
         cleaned = RE_AR_PUNCT.sub("", word).strip()
     return cleaned
@@ -276,6 +298,8 @@ def make_context(preceding_words, lang):
 def is_eligible_word(word, lang):
     if lang == "en":
         return bool(RE_EN_WORD.match(word))
+    if lang == "es":
+        return bool(RE_ES_WORD.match(word))
     else:
         return bool(RE_AR_WORD.match(word))
 
@@ -283,7 +307,7 @@ def is_eligible_word(word, lang):
 def apply_adjacent(word, positions, rng):
     idx = rng.randrange(len(word))
     c = word[idx]
-    lower_c = c.lower()
+    lower_c = c.lower().translate(ES_FOLD_MAP)
     if lower_c not in positions:
         return None
     adj = get_adjacent_key(lower_c, positions, rng)
@@ -308,7 +332,7 @@ def apply_insertion(word, positions, rng):
     # Insert a neighbour of an adjacent letter
     # Pick a reference position in the word
     ref_idx = rng.randrange(len(word))
-    ref_char = word[ref_idx].lower()
+    ref_char = word[ref_idx].lower().translate(ES_FOLD_MAP)
     if ref_char not in positions:
         return None
     neighbor = get_adjacent_key(ref_char, positions, rng)
@@ -508,7 +532,7 @@ def run_selfcheck(lang):
 
 def process_file(lang, in_path, out_path, per_sentence=1, seed=57, max_sentences=None, touch_data=False):
     rng = random.Random(seed)
-    positions = EN_POSITIONS if lang == "en" else AR_POSITIONS
+    positions = {"en": EN_POSITIONS, "ar": AR_POSITIONS, "es": ES_POSITIONS}[lang]
 
     with open(in_path, "r", encoding="utf-8") as f:
         raw_lines = [line.strip() for line in f if line.strip()]
@@ -547,15 +571,44 @@ def process_file(lang, in_path, out_path, per_sentence=1, seed=57, max_sentences
         f.write("\n".join(out_rows) + "\n")
 
 
+def process_accents(in_paths, out_path, seed=57, max_rows=2000):
+    rng = random.Random(seed)
+    candidates = []
+    for in_path in in_paths:
+        with open(in_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                words = raw_line.strip().split()
+                for idx, raw_w in enumerate(words):
+                    word = RE_ES_PUNCT.sub("", raw_w)
+                    if not RE_ES_ACCENT_WORD.match(word):
+                        continue
+                    folded = word.translate(ES_FOLD_MAP)
+                    if folded != word:
+                        context = make_context(words[:idx], "es")
+                        candidates.append((context, folded, word, "accent"))
+                    if "ñ" in word.lower():
+                        tilde_dropped = word.replace("ñ", "n").replace("Ñ", "N")
+                        if tilde_dropped != word:
+                            context = make_context(words[:idx], "es")
+                            candidates.append((context, tilde_dropped, word, "tilde"))
+    rng.shuffle(candidates)
+    rows = ["context\ttyped\tintended\tkind"]
+    for context, typed, intended, kind in candidates[:max_rows]:
+        rows.append(f"{context}\t{typed}\t{intended}\t{kind}")
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(rows) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Synthetic typo generator for mboard bench")
-    parser.add_argument("--lang", choices=["en", "ar"], help="Language (en or ar)")
-    parser.add_argument("--in", dest="in_path", help="Input sentence file (.txt)")
+    parser.add_argument("--lang", choices=["en", "ar", "es"], help="Language (en, ar, or es)")
+    parser.add_argument("--in", dest="in_path", nargs="+", help="Input sentence file(s) (.txt)")
     parser.add_argument("--out", dest="out_path", help="Output typo TSV file (.tsv)")
     parser.add_argument("--per-sentence", type=int, default=1, help="Number of typos per sentence")
     parser.add_argument("--seed", type=int, default=57, help="Random seed")
-    parser.add_argument("--max", type=int, default=None, help="Max sentences to process")
+    parser.add_argument("--max", type=int, default=None, help="Max sentences (or rows in --accents mode) to process")
     parser.add_argument("--selfcheck", action="store_true", help="Run selfcheck sample mode")
+    parser.add_argument("--accents", action="store_true", help="Generate Spanish accent/tilde omission typos")
     parser.add_argument("--touch-data", action="store_true", help="Generate touch-augmented typos with Gaussian sampling and likelihood ratios")
 
     args = parser.parse_args()
@@ -568,12 +621,21 @@ def main():
     if not args.lang or not args.in_path or not args.out_path:
         parser.error("--lang, --in, and --out are required unless --selfcheck is specified")
 
+    if args.accents:
+        process_accents(
+            in_paths=args.in_path,
+            out_path=args.out_path,
+            seed=args.seed,
+            max_rows=args.max or 2000,
+        )
+        return
+
     if args.touch_data and not args.out_path.endswith("_touch_typos.tsv"):
         parser.error("--touch-data requires --out path ending with _touch_typos.tsv")
 
     process_file(
         lang=args.lang,
-        in_path=args.in_path,
+        in_path=args.in_path[0],
         out_path=args.out_path,
         per_sentence=args.per_sentence,
         seed=args.seed,
