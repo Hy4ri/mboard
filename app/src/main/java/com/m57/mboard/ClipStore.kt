@@ -55,6 +55,22 @@ class ClipStore(
         return true
     }
 
+    fun setPinned(
+        texts: Set<String>,
+        pinned: Boolean,
+    ): Boolean {
+        if (texts.isEmpty()) return true
+        val current = purgeExpired()
+        if (pinned) {
+            val currentPinned = current.count { it.pinned }
+            val newlyPinned = current.count { !it.pinned && it.text in texts }
+            if (currentPinned + newlyPinned > MAX_PINNED) return false
+        }
+        val updated = current.map { if (it.text in texts) it.copy(pinned = pinned) else it }
+        if (updated != current) write(updated)
+        return true
+    }
+
     fun restore(clip: Clip): Boolean {
         val current = purgeExpired()
         if (!canRestore(clip, current, System.currentTimeMillis(), retentionMs)) return false
@@ -62,7 +78,37 @@ class ClipStore(
         return true
     }
 
+    fun restoreAll(clips: List<Clip>): Boolean {
+        if (clips.isEmpty()) return true
+        val now = System.currentTimeMillis()
+        var running = purgeExpired()
+        var restored = 0
+        for (clip in clips) {
+            if (canRestore(clip, running, now, retentionMs)) {
+                running = listOf(clip) + running
+                restored++
+            }
+        }
+        if (restored > 0) write(running)
+        return restored == clips.size
+    }
+
     fun remove(text: String) = write(purgeExpired().filterNot { it.text == text })
+
+    fun removeAll(texts: Set<String>): List<Clip> {
+        if (texts.isEmpty()) return emptyList()
+        val current = purgeExpired()
+        val removed = current.filter { it.text in texts }
+        if (removed.isNotEmpty()) write(current.filterNot { it.text in texts })
+        return removed
+    }
+
+    fun search(query: String): List<Clip> {
+        val terms = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val clips = all()
+        if (terms.isEmpty()) return clips
+        return clips.filter { clip -> terms.all { term -> clip.text.contains(term, ignoreCase = true) } }
+    }
 
     fun clearUnpinned() = write(purgeExpired().filter { it.pinned })
 

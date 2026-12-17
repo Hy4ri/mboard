@@ -18,6 +18,7 @@
     <string name="action_apply">Apply</string>
     <string name="action_default">Default</string>
     <string name="action_undo">Undo</string>
+    <string name="action_done">Done</string>
     <string name="state_on">on</string>
     <string name="state_off">off</string>
     <string name="state_open">Open</string>
@@ -335,38 +336,64 @@ Percent: 50%% means 0.5.</string>
 
     <!-- Clipboard panel -->
     <string name="clip_panel_title">Clipboard</string>
-    <string name="clip_paste_current">Paste current system clipboard</string>
-    <string name="clip_no_plain_text">No plain text copied</string>
-    <string name="clip_unavailable">Clipboard is not available</string>
+    <string name="clip_header_title_count">Clipboard · %d</string>
+    <string name="clip_manage">Manage</string>
+    <string name="clip_select_prompt">Select clips</string>
+    <plurals name="clip_selected_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <string name="clip_section_pinned">Pinned</string>
+    <string name="clip_section_recent">Recent</string>
+    <string name="clip_badge_pinned">Pinned</string>
+    <string name="clip_badge_url">URL</string>
+    <string name="clip_time_now">Just now</string>
+    <string name="clip_time_minutes">%dm</string>
+    <string name="clip_time_hours">%dh</string>
+    <string name="clip_time_days">%dd</string>
+    <plurals name="clip_meta_chars">
+        <item quantity="one">%d char</item>
+        <item quantity="other">%d chars</item>
+    </plurals>
+    <plurals name="clip_meta_lines">
+        <item quantity="one">%d line</item>
+        <item quantity="other">%d lines</item>
+    </plurals>
+    <string name="clip_preview_meta">%1$s · %2$s</string>
+    <string name="clip_preview_back">Back to clipboard</string>
     <string name="clip_clear_unpinned">Clear unpinned</string>
-    <string name="clip_confirm_clear">Confirm clear</string>
+    <string name="clip_confirm_clear_prompt">Tap again to clear unpinned</string>
     <string name="clip_confirm_clear_a11y">Confirm clearing unpinned clips</string>
     <string name="clip_clear_unpinned_a11y">Clear unpinned clips, keeps pinned clips</string>
     <string name="clip_nothing_to_clear">Nothing to clear</string>
-    <plurals name="clip_count">
-        <item quantity="one">%d clip</item>
-        <item quantity="other">%d clips</item>
+    <string name="clip_search_hint">Search clipboard</string>
+    <string name="clip_search_empty_a11y">Clipboard search, empty</string>
+    <string name="clip_search_query_a11y">Clipboard search: %1$s</string>
+    <string name="clip_search_no_clips">No saved clips to search</string>
+    <string name="clip_browse_all">Back to clipboard</string>
+    <plurals name="clip_deleted_count">
+        <item quantity="one">Clip deleted</item>
+        <item quantity="other">%d clips deleted</item>
     </plurals>
-    <plurals name="clip_pinned_count">
-        <item quantity="one">%d pinned</item>
-        <item quantity="other">%d pinned</item>
-    </plurals>
-    <string name="clip_header_counts">%1$s · %2$s</string>
-    <string name="clip_deleted">Clip deleted</string>
     <string name="clip_restore_failed">Clip changed, expired, or the pin limit was reached</string>
-    <string name="clip_banner_saving_off">Clipboard saving is off in Settings · existing clips stay until cleared</string>
+    <string name="clip_banner_saving_off">Clipboard saving is off · existing clips stay until cleared</string>
     <string name="clip_banner_private_paused">Private mode · new copies are not saved</string>
     <string name="clip_empty_state">Nothing saved yet
 
 Only clips copied while mboard is visible appear here. Sensitive clips and clips over 20,000 characters are not saved.</string>
     <string name="clip_empty_saving_off">Clipboard saving is off in Settings.
 
-You can still paste your current system clipboard with the paste button above.</string>
+You can still paste your current system clipboard with the toolbar paste button.</string>
     <string name="clip_empty_private_paused">Clipboard saving is paused in private mode.
 
-You can still paste your current system clipboard with the paste button above.</string>
+You can still paste your current system clipboard with the toolbar paste button.</string>
     <string name="clip_paste_a11y">Paste clip: %1$s</string>
     <string name="clip_paste_pinned_a11y">Paste pinned clip: %1$s</string>
+    <string name="clip_select_a11y">Select clip: %1$s</string>
+    <string name="clip_state_selected">Selected</string>
+    <string name="clip_state_not_selected">Not selected</string>
+    <string name="clip_action_pin">Pin</string>
+    <string name="clip_action_unpin">Unpin</string>
     <string name="clip_pin">Pin clip</string>
     <string name="clip_unpin">Unpin clip</string>
     <string name="clip_pin_limit">Maximum 30 pinned clips, or clip expired</string>

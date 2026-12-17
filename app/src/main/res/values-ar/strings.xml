@@ -14,6 +14,7 @@
     <string name="action_apply">تطبيق</string>
     <string name="action_default">افتراضي</string>
     <string name="action_undo">تراجع</string>
+    <string name="action_done">تم</string>
     <string name="state_on">مفعَّل</string>
     <string name="state_off">متوقّف</string>
     <string name="state_open">مفتوح</string>
@@ -347,46 +348,80 @@
 
     <!-- Clipboard panel -->
     <string name="clip_panel_title">الحافظة</string>
-    <string name="clip_paste_current">لصق حافظة النظام الحالية</string>
-    <string name="clip_no_plain_text">لا يوجد نص عادي منسوخ</string>
-    <string name="clip_unavailable">الحافظة غير متاحة</string>
+    <string name="clip_header_title_count">الحافظة · %d</string>
+    <string name="clip_manage">إدارة</string>
+    <string name="clip_select_prompt">اختر العناصر</string>
+    <plurals name="clip_selected_count">
+        <item quantity="zero">%d محدّد</item>
+        <item quantity="one">عنصر واحد محدّد</item>
+        <item quantity="two">عنصران محدّدان</item>
+        <item quantity="few">%d عناصر محدّدة</item>
+        <item quantity="many">%d عنصراً محدّداً</item>
+        <item quantity="other">%d عنصر محدّد</item>
+    </plurals>
+    <string name="clip_section_pinned">المثبَّت</string>
+    <string name="clip_section_recent">الأخيرة</string>
+    <string name="clip_badge_pinned">مثبَّت</string>
+    <string name="clip_badge_url">رابط</string>
+    <string name="clip_time_now">الآن</string>
+    <string name="clip_time_minutes">منذ %d د</string>
+    <string name="clip_time_hours">منذ %d س</string>
+    <string name="clip_time_days">منذ %d ي</string>
+    <plurals name="clip_meta_chars">
+        <item quantity="zero">%d حرف</item>
+        <item quantity="one">حرف واحد</item>
+        <item quantity="two">حرفان</item>
+        <item quantity="few">%d أحرف</item>
+        <item quantity="many">%d حرفاً</item>
+        <item quantity="other">%d حرف</item>
+    </plurals>
+    <plurals name="clip_meta_lines">
+        <item quantity="zero">%d سطر</item>
+        <item quantity="one">سطر واحد</item>
+        <item quantity="two">سطران</item>
+        <item quantity="few">%d أسطر</item>
+        <item quantity="many">%d سطراً</item>
+        <item quantity="other">%d سطر</item>
+    </plurals>
+    <string name="clip_preview_meta">%1$s · %2$s</string>
+    <string name="clip_preview_back">العودة إلى الحافظة</string>
     <string name="clip_clear_unpinned">مسح غير المثبَّت</string>
-    <string name="clip_confirm_clear">تأكيد المسح</string>
+    <string name="clip_confirm_clear_prompt">اضغط مرة أخرى لمسح غير المثبَّت</string>
     <string name="clip_confirm_clear_a11y">تأكيد مسح النصوص غير المثبَّتة</string>
     <string name="clip_clear_unpinned_a11y">مسح النصوص غير المثبَّتة مع إبقاء المثبَّتة</string>
     <string name="clip_nothing_to_clear">لا يوجد شيء لمسحه</string>
-    <plurals name="clip_count">
-        <item quantity="zero">%d عنصر</item>
-        <item quantity="one">عنصر واحد</item>
-        <item quantity="two">عنصران</item>
-        <item quantity="few">%d عناصر</item>
-        <item quantity="many">%d عنصراً</item>
-        <item quantity="other">%d عنصر</item>
+    <string name="clip_search_hint">ابحث في الحافظة</string>
+    <string name="clip_search_empty_a11y">البحث في الحافظة، فارغ</string>
+    <string name="clip_search_query_a11y">البحث في الحافظة: %1$s</string>
+    <string name="clip_search_no_clips">لا توجد عناصر محفوظة للبحث</string>
+    <string name="clip_browse_all">العودة إلى الحافظة</string>
+    <plurals name="clip_deleted_count">
+        <item quantity="zero">حُذف %d عنصر</item>
+        <item quantity="one">حُذف العنصر</item>
+        <item quantity="two">حُذف عنصران</item>
+        <item quantity="few">حُذفت %d عناصر</item>
+        <item quantity="many">حُذف %d عنصراً</item>
+        <item quantity="other">حُذف %d عنصر</item>
     </plurals>
-    <plurals name="clip_pinned_count">
-        <item quantity="zero">%d مثبَّت</item>
-        <item quantity="one">واحد مثبَّت</item>
-        <item quantity="two">اثنان مثبَّتان</item>
-        <item quantity="few">%d مثبَّتة</item>
-        <item quantity="many">%d مثبَّتاً</item>
-        <item quantity="other">%d مثبَّت</item>
-    </plurals>
-    <string name="clip_header_counts">%1$s · %2$s</string>
-    <string name="clip_deleted">حُذف العنصر</string>
     <string name="clip_restore_failed">تغيّر العنصر أو انتهت صلاحيته أو تم بلوغ حد التثبيت</string>
-    <string name="clip_banner_saving_off">حفظ الحافظة متوقّف من الإعدادات · تبقى العناصر السابقة حتى مسحها</string>
+    <string name="clip_banner_saving_off">حفظ الحافظة متوقّف · تبقى العناصر السابقة حتى مسحها</string>
     <string name="clip_banner_private_paused">الوضع الخاص · لا تُحفظ النسخ الجديدة</string>
     <string name="clip_empty_state">لا يوجد شيء محفوظ بعد
 
 تظهر هنا فقط النصوص المنسوخة أثناء ظهور mboard. لا تُحفظ النصوص الحساسة أو التي تتجاوز 20,000 حرف.</string>
     <string name="clip_empty_saving_off">حفظ سجل الحافظة متوقّف في الإعدادات.
 
-يمكنك دائماً لصق حافظة النظام الحالية بزر اللصق بالأعلى.</string>
+يمكنك دائماً لصق حافظة النظام الحالية بزر اللصق في الشريط العلوي.</string>
     <string name="clip_empty_private_paused">حفظ سجل الحافظة متوقّف مؤقتاً في الوضع الخاص.
 
-يمكنك دائماً لصق حافظة النظام الحالية بزر اللصق بالأعلى.</string>
+يمكنك دائماً لصق حافظة النظام الحالية بزر اللصق في الشريط العلوي.</string>
     <string name="clip_paste_a11y">لصق العنصر: %1$s</string>
     <string name="clip_paste_pinned_a11y">لصق العنصر المثبَّت: %1$s</string>
+    <string name="clip_select_a11y">تحديد العنصر: %1$s</string>
+    <string name="clip_state_selected">محدّد</string>
+    <string name="clip_state_not_selected">غير محدّد</string>
+    <string name="clip_action_pin">تثبيت</string>
+    <string name="clip_action_unpin">إلغاء التثبيت</string>
     <string name="clip_pin">تثبيت العنصر</string>
     <string name="clip_unpin">إلغاء تثبيت العنصر</string>
     <string name="clip_pin_limit">الحد الأقصى 30 عنصراً مثبَّتاً، أو انتهت صلاحية العنصر</string>

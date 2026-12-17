@@ -30,7 +30,7 @@ import com.m57.mboard.KeyboardView.DeleteRepeat
 import java.util.Locale
 
 class MboardService : InputMethodService() {
-    private enum class Mode { KEYS, CLIPBOARD, EMOJI, EMOJI_SEARCH, CALCULATOR }
+    private enum class Mode { KEYS, CLIPBOARD, CLIPBOARD_SEARCH, EMOJI, EMOJI_SEARCH, CALCULATOR }
 
     private var mode = Mode.KEYS
     private val emojiLoader =
@@ -94,9 +94,10 @@ class MboardService : InputMethodService() {
     private var panelBody: FrameLayout? = null
     private var toolbar: LinearLayout? = null
     private var toolbarScroll: HorizontalScrollView? = null
-    private var emojiSearchBar: LinearLayout? = null
-    private var emojiSearchQueryView: TextView? = null
-    private var emojiSearchClearButton: ImageButton? = null
+    private var searchBar: LinearLayout? = null
+    private var searchBackButton: ImageButton? = null
+    private var searchQueryView: TextView? = null
+    private var searchClearButton: ImageButton? = null
     private var keyboardRoot: View? = null
     private lateinit var ui: BoardUi
     private lateinit var settings: BoardSettings
@@ -318,6 +319,7 @@ class MboardService : InputMethodService() {
             val text = clip.getItemAt(0).text?.toString() ?: return
             clips.add(text)
             if (mode == Mode.CLIPBOARD) clipPanel?.refresh()
+            if (mode == Mode.CLIPBOARD_SEARCH) updateAuxiliary()
         } catch (_: SecurityException) {
             // Access may be revoked between the notification and the read.
         }
@@ -346,7 +348,14 @@ class MboardService : InputMethodService() {
         kv.language = language
         kv.layout = defaultLayout
         kv.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
-        clipPanel = ClipboardPanel(this, clips, ::paste).apply { historyPaused = this@MboardService.historyPaused }
+        clipPanel =
+            ClipboardPanel(
+                this,
+                clips,
+                onPaste = ::paste,
+                onSearch = { setMode(Mode.CLIPBOARD_SEARCH) },
+                onOpenSettings = ::openSettings,
+            ).apply { historyPaused = this@MboardService.historyPaused }
         emojiPanel =
             EmojiPanel(
                 this,
@@ -368,7 +377,7 @@ class MboardService : InputMethodService() {
                 setFadingEdgeLength(ui.dp(Tokens.SPACE_5))
                 addView(toolbar)
             }
-        emojiSearchBar = buildEmojiSearchBar().apply { visibility = View.GONE }
+        searchBar = buildSearchBar().apply { visibility = View.GONE }
         auxiliary =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -385,7 +394,7 @@ class MboardService : InputMethodService() {
         val topBar =
             FrameLayout(this).apply {
                 addView(toolbarScroll, FrameLayout.LayoutParams(fill))
-                addView(emojiSearchBar, FrameLayout.LayoutParams(fill))
+                addView(searchBar, FrameLayout.LayoutParams(fill))
             }
         keyboardSurface =
             OneHandSurface(
@@ -464,8 +473,12 @@ class MboardService : InputMethodService() {
             )
         }
         slot(R.drawable.ic_paste, getString(R.string.toolbar_paste)) { pasteClipboard() }
-        slot(R.drawable.ic_content_paste, getString(R.string.toolbar_clipboard_history), mode == Mode.CLIPBOARD) {
-            togglePanel(Mode.CLIPBOARD)
+        slot(
+            R.drawable.ic_content_paste,
+            getString(R.string.toolbar_clipboard_history),
+            mode == Mode.CLIPBOARD || mode == Mode.CLIPBOARD_SEARCH,
+        ) {
+            toggleClipboard()
         }
         slot(R.drawable.ic_mood, getString(R.string.toolbar_emoji), mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH) {
             toggleEmoji()
@@ -590,6 +603,9 @@ class MboardService : InputMethodService() {
 
     private fun togglePanel(next: Mode) = setMode(if (mode == next) Mode.KEYS else next)
 
+    /** The clipboard icon owns both clipboard modes: the open one is closed by the same tap. */
+    private fun toggleClipboard() = setMode(if (mode == Mode.CLIPBOARD || mode == Mode.CLIPBOARD_SEARCH) Mode.KEYS else Mode.CLIPBOARD)
+
     /** The emoji icon owns both emoji modes: the open one is closed by the same tap. */
     private fun toggleEmoji() = setMode(if (mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH) Mode.KEYS else Mode.EMOJI)
 
@@ -608,16 +624,18 @@ class MboardService : InputMethodService() {
         mode = next
         keyboard?.cursorScrubEnabled = next == Mode.KEYS
         input.forgetSpace()
-        if (next == Mode.EMOJI_SEARCH || next == Mode.CALCULATOR) {
+        val isSearchOrCalc = next == Mode.EMOJI_SEARCH || next == Mode.CLIPBOARD_SEARCH || next == Mode.CALCULATOR
+        val wasSearchOrCalc = previous == Mode.EMOJI_SEARCH || previous == Mode.CLIPBOARD_SEARCH || previous == Mode.CALCULATOR
+        if (isSearchOrCalc) {
             if (previous != next) query = ""
             keyboard?.layout = if (next == Mode.CALCULATOR) Layout.CALC else language.layout
             keyboard?.shifted = false
             keyboard?.capsLocked = false
-        } else if (previous == Mode.EMOJI_SEARCH || previous == Mode.CALCULATOR) {
+        } else if (wasSearchOrCalc) {
             keyboard?.layout = defaultLayout
         }
         applyEnter(next)
-        val keysVisible = next in setOf(Mode.KEYS, Mode.EMOJI_SEARCH, Mode.CALCULATOR)
+        val keysVisible = next in setOf(Mode.KEYS, Mode.EMOJI_SEARCH, Mode.CLIPBOARD_SEARCH, Mode.CALCULATOR)
         // Browse panels own their header and fill the keys plus strip area, keeping the keyboard height constant.
         val clipboardOpen = next == Mode.CLIPBOARD || next == Mode.EMOJI
         auxiliary?.visibility = if (clipboardOpen || (next == Mode.KEYS && !keyStripVisible())) View.GONE else View.VISIBLE
@@ -632,10 +650,10 @@ class MboardService : InputMethodService() {
         keyboardSurface?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
         if (keysVisible) keyboardSurface?.refreshEmoji()
         keyboard?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
-        val searchingEmoji = next == Mode.EMOJI_SEARCH
-        toolbarScroll?.visibility = if (searchingEmoji) View.GONE else View.VISIBLE
-        emojiSearchBar?.visibility = if (searchingEmoji) View.VISIBLE else View.GONE
-        if (searchingEmoji) updateEmojiSearchBar()
+        val searching = next == Mode.EMOJI_SEARCH || next == Mode.CLIPBOARD_SEARCH
+        toolbarScroll?.visibility = if (searching) View.GONE else View.VISIBLE
+        searchBar?.visibility = if (searching) View.VISIBLE else View.GONE
+        if (searching) updateSearchBar()
         clipPanel?.visibility = if (next == Mode.CLIPBOARD) View.VISIBLE else View.GONE
         emojiPanel?.visibility = if (next == Mode.EMOJI) View.VISIBLE else View.GONE
         clipPanel?.historyPaused = historyPaused
@@ -667,6 +685,13 @@ class MboardService : InputMethodService() {
             val trackpad = TrackpadService.connected
             if (trackpad?.isShowing == true) {
                 trackpad.dismiss()
+                return true
+            }
+            if (mode == Mode.CLIPBOARD && clipPanel?.handleBack() == true) {
+                return true
+            }
+            if (mode == Mode.CLIPBOARD_SEARCH) {
+                setMode(Mode.CLIPBOARD)
                 return true
             }
             if (mode == Mode.EMOJI_SEARCH) {
@@ -804,7 +829,7 @@ class MboardService : InputMethodService() {
         val key =
             when (mode) {
                 Mode.CALCULATOR -> EnterKey(0, "=")
-                Mode.EMOJI_SEARCH -> EnterKey(R.drawable.ic_check, getString(R.string.key_pick))
+                Mode.EMOJI_SEARCH, Mode.CLIPBOARD_SEARCH -> EnterKey(R.drawable.ic_check, getString(R.string.key_pick))
                 else -> enterKey(info)
             }
         keyboard?.enterIcon = key.icon
@@ -840,7 +865,7 @@ class MboardService : InputMethodService() {
         keyboard?.layout =
             when (mode) {
                 Mode.CALCULATOR -> Layout.CALC
-                Mode.EMOJI_SEARCH -> language.layout
+                Mode.EMOJI_SEARCH, Mode.CLIPBOARD_SEARCH -> language.layout
                 else -> defaultLayout
             }
         if (mode == Mode.KEYS && settings.suggestions) loadWords()
@@ -1113,7 +1138,14 @@ class MboardService : InputMethodService() {
             return
         }
         bar.removeAllViews()
-        val targetHeight = ui.dp(if (mode == Mode.CALCULATOR || mode == Mode.EMOJI_SEARCH) Tokens.PANEL_HEADER else Tokens.STRIP_HEIGHT)
+        val targetHeight =
+            ui.dp(
+                if (mode == Mode.CALCULATOR || mode == Mode.EMOJI_SEARCH || mode == Mode.CLIPBOARD_SEARCH) {
+                    Tokens.PANEL_HEADER
+                } else {
+                    Tokens.STRIP_HEIGHT
+                },
+            )
         if (bar.layoutParams.height != targetHeight) {
             bar.layoutParams = bar.layoutParams.apply { height = targetHeight }
         }
@@ -1142,8 +1174,74 @@ class MboardService : InputMethodService() {
                 bar.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(Tokens.PANEL_HEADER)))
             }
 
+            Mode.CLIPBOARD_SEARCH -> {
+                updateSearchBar()
+                val matches = clips.search(query).take(25)
+                if (matches.isEmpty()) {
+                    val status =
+                        getString(
+                            if (query.isNotBlank()) R.string.emoji_no_matches else R.string.clip_search_no_clips,
+                        )
+                    bar.addView(
+                        ui.label(status, Tokens.TEXT_BODY, true).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPaddingRelative(ui.dp(Tokens.SPACE_4), 0, ui.dp(Tokens.SPACE_4), 0)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT),
+                    )
+                } else {
+                    val row =
+                        LinearLayout(this).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPaddingRelative(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_2), 0)
+                        }
+                    val gap = ui.dp(Tokens.SPACE_1)
+                    matches.forEachIndexed { index, clip ->
+                        val preview = ClipboardPanel.formatPreview(clip.text, maxChars = 32, singleLine = true)
+                        row.addView(
+                            ui.button(preview) { paste(clip.text) }.apply {
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                                val selectedFirst = index == 0 && query.isNotBlank()
+                                val fill = if (selectedFirst || clip.pinned) ui.accentContainer else ui.surface
+                                background =
+                                    android.graphics.drawable.InsetDrawable(
+                                        ui.ripple(fill),
+                                        0,
+                                        gap,
+                                        0,
+                                        gap,
+                                    )
+                                contentDescription =
+                                    getString(
+                                        if (clip.pinned) R.string.clip_paste_pinned_a11y else R.string.clip_paste_a11y,
+                                        preview,
+                                    )
+                            },
+                            LinearLayout
+                                .LayoutParams(
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                ).apply {
+                                    if (index > 0) marginStart = ui.dp(Tokens.SPACE_2)
+                                },
+                        )
+                    }
+                    bar.addView(
+                        HorizontalScrollView(this).apply {
+                            isHorizontalScrollBarEnabled = false
+                            isHorizontalFadingEdgeEnabled = true
+                            setFadingEdgeLength(ui.dp(Tokens.SPACE_4))
+                            addView(row)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT),
+                    )
+                }
+            }
+
             Mode.EMOJI_SEARCH -> {
-                updateEmojiSearchBar()
+                updateSearchBar()
                 val matches = emojiSearchResults()
                 if (matches.isEmpty()) {
                     val status =
@@ -1252,16 +1350,21 @@ class MboardService : InputMethodService() {
         return emojiHistory.sidePanel().take(40).map { catalogue[it] ?: Emoji(it, it) }
     }
 
-    /** Full-width search bar shown only after tapping Search in the emoji panel. */
-    private fun buildEmojiSearchBar(): LinearLayout {
+    /** Full-width search bar shared by emoji search and clipboard search. */
+    private fun buildSearchBar(): LinearLayout {
         val bar =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundColor(ui.background)
             }
+        val backButton =
+            ui.icon(R.drawable.ic_arrow_back, getString(R.string.emoji_browse_all)) {
+                setMode(if (mode == Mode.CLIPBOARD_SEARCH) Mode.CLIPBOARD else Mode.EMOJI)
+            }
+        searchBackButton = backButton
         bar.addView(
-            ui.icon(R.drawable.ic_arrow_back, getString(R.string.emoji_browse_all)) { setMode(Mode.EMOJI) },
+            backButton,
             LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
         )
         val pillShape =
@@ -1274,7 +1377,7 @@ class MboardService : InputMethodService() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPaddingRelative(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_1), 0)
             }
-        emojiSearchQueryView = queryView
+        searchQueryView = queryView
         val clearButton =
             ui
                 .icon(R.drawable.ic_close, getString(R.string.emoji_clear_search)) {
@@ -1293,7 +1396,7 @@ class MboardService : InputMethodService() {
                     )
                     visibility = View.GONE
                 }
-        emojiSearchClearButton = clearButton
+        searchClearButton = clearButton
         val field =
             LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -1325,16 +1428,21 @@ class MboardService : InputMethodService() {
             ui.icon(R.drawable.ic_keyboard, getString(R.string.emoji_back_to_keyboard)) { setMode(Mode.KEYS) },
             LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
         )
-        updateEmojiSearchBar()
+        updateSearchBar()
         return bar
     }
 
-    private fun updateEmojiSearchBar() {
-        val label = emojiSearchQueryView ?: return
+    private fun updateSearchBar() {
+        val label = searchQueryView ?: return
+        val clipboardMode = mode == Mode.CLIPBOARD_SEARCH
+        val backDesc = getString(if (clipboardMode) R.string.clip_browse_all else R.string.emoji_browse_all)
+        searchBackButton?.contentDescription = backDesc
+        searchBackButton?.tooltipText = backDesc
         val empty = query.isEmpty()
+        val hintRes = if (clipboardMode) R.string.clip_search_hint else R.string.emoji_search_hint
         val text =
             if (empty) {
-                android.text.SpannableString(getString(R.string.emoji_search_hint))
+                android.text.SpannableString(getString(hintRes))
             } else {
                 android.text.SpannableString("$query|").apply {
                     setSpan(android.text.style.ForegroundColorSpan(ui.accent), query.length, query.length + 1, 0)
@@ -1346,11 +1454,11 @@ class MboardService : InputMethodService() {
         label.ellipsize = if (empty) android.text.TextUtils.TruncateAt.END else android.text.TextUtils.TruncateAt.START
         label.contentDescription =
             if (empty) {
-                getString(R.string.emoji_search_empty_a11y)
+                getString(if (clipboardMode) R.string.clip_search_empty_a11y else R.string.emoji_search_empty_a11y)
             } else {
-                getString(R.string.emoji_search_query_a11y, query)
+                getString(if (clipboardMode) R.string.clip_search_query_a11y else R.string.emoji_search_query_a11y, query)
             }
-        emojiSearchClearButton?.visibility = if (empty) View.GONE else View.VISIBLE
+        searchClearButton?.visibility = if (empty) View.GONE else View.VISIBLE
     }
 
     private fun acceptSuggestion(
@@ -1419,7 +1527,7 @@ class MboardService : InputMethodService() {
             } catch (_: SecurityException) {
                 null
             }
-        if (mode == Mode.CALCULATOR || mode == Mode.EMOJI_SEARCH) {
+        if (mode == Mode.CALCULATOR || mode == Mode.EMOJI_SEARCH || mode == Mode.CLIPBOARD_SEARCH) {
             if (!raw.isNullOrEmpty()) {
                 if (query.length + raw.length <= 200) query += raw
                 updateAuxiliary()
@@ -1507,12 +1615,10 @@ class MboardService : InputMethodService() {
             }
 
             Keys.ENTER -> {
-                if (mode ==
-                    Mode.CALCULATOR
-                ) {
-                    Calculator.calculate(query)?.let(::paste)
-                } else {
-                    Emojis.search(this, query).firstOrNull()?.let { pasteEmoji(it.text) }
+                when (mode) {
+                    Mode.CALCULATOR -> Calculator.calculate(query)?.let(::paste)
+                    Mode.CLIPBOARD_SEARCH -> clips.search(query).firstOrNull()?.let { paste(it.text) }
+                    else -> Emojis.search(this, query).firstOrNull()?.let { pasteEmoji(it.text) }
                 }
             }
 
@@ -1551,7 +1657,7 @@ class MboardService : InputMethodService() {
     }
 
     private fun canRepeatWords(): Boolean =
-        mode == Mode.EMOJI_SEARCH ||
+        mode == Mode.EMOJI_SEARCH || mode == Mode.CLIPBOARD_SEARCH ||
             (mode == Mode.KEYS && !fieldPolicy.password && !fieldPolicy.numeric && currentInputEditorInfo?.inputType != InputType.TYPE_NULL)
 
     private fun scheduleDeleteRefresh() {
@@ -1565,7 +1671,7 @@ class MboardService : InputMethodService() {
         val word = preferWord && canRepeatWords()
         val result =
             when (mode) {
-                Mode.EMOJI_SEARCH, Mode.CALCULATOR -> {
+                Mode.EMOJI_SEARCH, Mode.CLIPBOARD_SEARCH, Mode.CALCULATOR -> {
                     if (query.isEmpty()) return DeleteRepeat.STOP
                     if (word) {
                         query = query.dropLast(repeatWordDeleteLength(query))
@@ -1637,7 +1743,7 @@ class MboardService : InputMethodService() {
             updateCapitalization()
         }
         predictionTrail.reset()
-        if (mode == Mode.EMOJI_SEARCH || mode == Mode.CALCULATOR) return onInternalKey(key)
+        if (mode == Mode.EMOJI_SEARCH || mode == Mode.CLIPBOARD_SEARCH || mode == Mode.CALCULATOR) return onInternalKey(key)
         val ic = currentInputConnection ?: return
         val kv = keyboard ?: return
         val pickedTail = input.beginKey(key, key in setOf(Keys.SHIFT, Keys.SYMBOLS, Keys.MORE_SYMBOLS, Keys.LETTERS, Keys.PAD))
