@@ -437,7 +437,7 @@ class WordSuggestions(
             } ?: return WordEvaluation(null, null, null, emptyList())
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learnedNext, userWords)
-        val neutralReading = correctionReading(typed, language, model, scorer, evidence = null)
+        val neutralReading = correctionReading(typed, language, dialect, model, scorer, evidence = null)
         val exactCandidates = model.dictionary.completions(typed, 8, dialect)
         val rawSplit =
             if (!userKnowsTyped) {
@@ -452,7 +452,7 @@ class WordSuggestions(
                     if (evidence == null) {
                         neutralReading
                     } else {
-                        correctionReading(typed, language, model, scorer, evidence)
+                        correctionReading(typed, language, dialect, model, scorer, evidence)
                     }
                 val guarded = applyCorrectionGuards(typed, reading, language, context, model, scorer)
                 if (guarded != null && shouldVetoCorrectionForSplit(typed, guarded, rawSplit, language, scorer)) {
@@ -504,7 +504,7 @@ class WordSuggestions(
         val model = model(language) ?: return null
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learned, emptyMap())
-        val reading = correctionReading(word, language, model, scorer, evidence) ?: return null
+        val reading = correctionReading(word, language, dialect, model, scorer, evidence) ?: return null
         val guarded = applyCorrectionGuards(word, reading, language, context, model, scorer) ?: return null
         val split = splitSuggestionFrom(word, language, context, dialect, model, scorer)
         return if (shouldVetoCorrectionForSplit(word, guarded, split, language, scorer)) null else guarded
@@ -520,7 +520,7 @@ class WordSuggestions(
     ): String? {
         if (reading == null) return null
         if (model.dictionary.hasCompetingReading(word, reading)) return null
-        if (language.script != Script.LATIN || context.isEmpty()) return reading
+        if (context.isEmpty()) return reading
         val key = matchKey(reading)
         // Veto the winner rather than promote a runner-up that did not earn an automatic commit.
         if (matchKey(context.last()) == key && matchKey(word) != key) {
@@ -533,12 +533,14 @@ class WordSuggestions(
     private fun correctionReading(
         word: String,
         language: Language,
+        dialect: Boolean,
         model: Model,
         scorer: Scorer,
         evidence: CorrectionEvidence? = null,
     ): String? {
-        // Arabic unknown forms are often valid inflections, not typos. Keep its conservative policy.
-        if (language.script == Script.ARABIC) return model.dictionary.correction(word)
+        if (language.script == Script.ARABIC) {
+            return arabicCorrectionReading(word, dialect, model, scorer, evidence)
+        }
         val options = model.dictionary.latinReadings(word)
         if (options.isEmpty()) return null
         val tier = options[0].tier
@@ -591,6 +593,75 @@ class WordSuggestions(
         val winner = options[chosenIndex]
         if (minFreq > 0L && model.dictionary.frequency(winner.word) < minFreq) return null
         if (tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED && winner.channelWeight < TWO_EDIT_MIN_WEIGHT) return null
+        return winner.word
+    }
+
+    /**
+     * Conservative contextual + touch Arabic/Jordanian auto-correction.
+     * Preserves every morphology/dialect guard in [WordDictionary.arabicReadings] and requires
+     * explicit context or touch support for any candidate below legacy unigram thresholds.
+     */
+    private fun arabicCorrectionReading(
+        word: String,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        evidence: CorrectionEvidence?,
+    ): String? {
+        val options = model.dictionary.arabicReadings(word, dialect)
+        if (options.isEmpty()) return null
+        if (options[0].tier == WordDictionary.EditTier.EXACT_CONTRACTION) return options[0].word
+        val scores = options.map { ln(scorer.probability(it.word, includeUserWords = false)) + ln(it.channelWeight) }
+        val topIdx = scores.indices.maxByOrNull { scores[it] } ?: return null
+        val topHasContext = scorer.contextCount(options[topIdx].word) > 0L
+        val minGap = if (topHasContext) ARABIC_CONTEXT_LOG_GAP else ARABIC_CORRECTION_LOG_GAP
+        val neutralWinner =
+            if (options.size == 1) {
+                0
+            } else {
+                confidentCorrection(scores, minGap)
+            }
+        val chosenIndex =
+            if (evidence == null) {
+                neutralWinner
+            } else {
+                val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+                val touchTopIdx = touchScores.indices.maxByOrNull { touchScores[it] } ?: return null
+                val touchGap =
+                    if (scorer.contextCount(options[touchTopIdx].word) > 0L) {
+                        ARABIC_CONTEXT_LOG_GAP
+                    } else {
+                        ARABIC_CORRECTION_LOG_GAP
+                    }
+                val touchWinner = if (options.size == 1) 0 else confidentCorrection(touchScores, touchGap)
+                when {
+                    touchWinner == null -> {
+                        null
+                    }
+
+                    neutralWinner != null -> {
+                        if (touchWinner == neutralWinner) neutralWinner else null
+                    }
+
+                    else -> {
+                        val bestNeutral = scores.max()
+                        if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) touchWinner else null
+                    }
+                }
+            } ?: return null
+        val winner = options[chosenIndex]
+        if (winner.tier == WordDictionary.EditTier.ONE_EDIT_DISTANT) {
+            val hasContext = scorer.contextCount(winner.word) > 0L
+            val touchGain = evidence?.logWeight(word, winner.word) ?: 0.0
+            if (!hasContext) {
+                val freq = model.dictionary.frequency(winner.word)
+                if (word.length < 4) {
+                    if (touchGain < 0.25 || freq < 1_000L) return null
+                } else {
+                    if (touchGain < 0.20 || freq < 500L) return null
+                }
+            }
+        }
         return winner.word
     }
 
@@ -967,7 +1038,7 @@ class WordSuggestions(
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learned, userWords)
         val exactCandidates = model.dictionary.completions(typed, 8, dialect)
-        val originalReading = correctionReading(typed, language, model, scorer)
+        val originalReading = correctionReading(typed, language, dialect, model, scorer)
         return rankFrom(typed, context, language, dialect, model, scorer, exactCandidates, userWords, originalReading)
     }
 
@@ -1031,6 +1102,26 @@ class WordSuggestions(
                 if (candidateKey(c.word) in exactWords) continue
                 val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
                 consider(c.word, ln(scorer.probability(c.word, c.score.toLong())) + touchBonus - CLITIC_COST - FUZZY_COST)
+            }
+        }
+
+        // 2d. Strip-only Arabic omission recovery: 3-letter unknown omissions (أكب -> أكسب)
+        // and context-favored definite-article ال omissions (خرج من مدرسة -> المدرسة). Never auto-corrected.
+        if (language.script == Script.ARABIC) {
+            if (typed.length == 3 && model.dictionary.frequency(typed) == 0L) {
+                for (c in model.dictionary.arabicOmissionCompletions(typed, 4, dialect)) {
+                    if (candidateKey(c.word) in exactWords) continue
+                    consider(c.word, ln(scorer.probability(c.word)) - FUZZY_COST - 0.5)
+                }
+            }
+            if (typed.length >= 3 && !typed.startsWith("ال")) {
+                val definite = "ال$typed"
+                val entry = model.dictionary.exactEntry(definite)
+                if (entry != null && scorer.contextCount(entry.word) > 0L &&
+                    scorer.probability(entry.word) > scorer.probability(typed) * 1.5
+                ) {
+                    consider(entry.word, ln(scorer.probability(entry.word)) - 0.4)
+                }
             }
         }
 
@@ -1341,6 +1432,8 @@ class WordSuggestions(
         const val DIALECT_BETA = 3.0
         val CORRECTION_LOG_GAP = ln(3.0)
         val CORRECTION_LOG_GAP_DISTANT = ln(6.0)
+        val ARABIC_CORRECTION_LOG_GAP = ln(3.0)
+        val ARABIC_CONTEXT_LOG_GAP = ln(2.0)
         const val DISTANT_CORRECTION_MIN_FREQ = 10_000L
         const val TWO_EDIT_CORRECTION_MIN_FREQ = 120_000L
         const val TWO_EDIT_MIN_WEIGHT = 0.12

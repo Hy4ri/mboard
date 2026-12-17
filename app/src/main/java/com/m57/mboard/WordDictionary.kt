@@ -1149,6 +1149,103 @@ class WordDictionary private constructor(
         return false
     }
 
+    /**
+     * Strip-only Arabic omission recovery for 3-letter unknown words (e.g. أكب -> أكسب, شعك -> شعرك).
+     * Never used for auto-correction.
+     */
+    fun arabicOmissionCompletions(
+        word: String,
+        limit: Int,
+        dialect: Boolean,
+    ): List<Candidate> {
+        if (language.script != Script.ARABIC || limit <= 0 || word.length != 3) return emptyList()
+        if (word in dialectSpellings) return emptyList()
+        val normalized = normalize(word, language) ?: return emptyList()
+        if (normalized.length != 3 || exact.containsKey(normalized) || looksInflected(normalized)) return emptyList()
+        val found = HashMap<String, Candidate>()
+        val buf = CharArray(4)
+        for (i in 1..3) {
+            normalized.toCharArray(buf, 0, 0, i)
+            if (i < 3) normalized.toCharArray(buf, i + 1, i, 3)
+            for (c in language.alphabet) {
+                buf[i] = c
+                val cand = String(buf, 0, 4)
+                val entry = exact[cand] ?: continue
+                if (entry.hidden || (!dialect && entry.isDialectOnly) || entry.frequency < 2_000L) continue
+                val prev = found[entry.original]
+                if (prev == null || entry.frequency > prev.score) {
+                    found[entry.original] = Candidate(entry.original, entry.frequency.toDouble())
+                }
+            }
+        }
+        return found.values.sortedByDescending { it.score }.take(limit)
+    }
+
+    /** Keep lexical eligibility here; the contextual + touch engine makes the automatic-edit decision. */
+    internal fun arabicReadings(
+        word: String,
+        dialect: Boolean,
+    ): List<CorrectionReading> {
+        if (language.script != Script.ARABIC) return emptyList()
+        if (word.any { it in '\u064B'..'\u065F' || it == '\u0670' || it == 'ـ' }) return emptyList()
+        if (word.length < 2 || word.length > 32) return emptyList()
+        // Curated dialect spellings are deliberate: هلأ is "now", not a misspelt هلا.
+        if (word in dialectSpellings) return emptyList()
+        language.misspellings[word]?.let {
+            return listOf(CorrectionReading(it, 1.0, EditTier.EXACT_CONTRACTION))
+        }
+        if (knownArabicForm(word)) return emptyList()
+        val normalized = normalize(word, language) ?: return emptyList()
+        val typedFrequency = originals[word] ?: 0L
+
+        lazySpelling(word, normalized, typedFrequency)?.let {
+            return listOf(CorrectionReading(it, 1.0, EditTier.EXACT_CONTRACTION))
+        }
+        // Final hamza on a seat: شيئ → شيء, بطئ → بطء.
+        if (word.length >= 3 && word.last() in "ئؤ") {
+            val bare = word.dropLast(1) + 'ء'
+            val bareFrequency = originals[bare] ?: 0L
+            if (bareFrequency >= 1000L && bareFrequency >= 3 * typedFrequency) {
+                return listOf(CorrectionReading(bare, 1.0, EditTier.EXACT_CONTRACTION))
+            }
+        }
+        if (exact.containsKey(normalized)) return emptyList()
+        // Laughter and held single letters (هههههه, ممممم) are deliberate.
+        if (ELONGATION.replace(normalized, "$1").length < 3) return emptyList()
+        val inflected = looksInflected(normalized)
+
+        // Tanween typed as noon: شكرن → شكرا, جدن → جدا.
+        if (!inflected && word.endsWith('ن') && word.length >= 3) {
+            exact[normalized.dropLast(1) + 'ا']?.let {
+                if (it.frequency >= 1000L) return listOf(CorrectionReading(it.original, 1.0, EditTier.EXACT_CONTRACTION))
+            }
+        }
+
+        val elongated = ELONGATION.containsMatchIn(normalized)
+        val candidates =
+            arabicEdits(normalized).filter { (entry, _) ->
+                !midWord(normalized, entry) && (dialect || !entry.isDialectOnly)
+            }
+        if (candidates.isEmpty()) return emptyList()
+
+        val out = ArrayList<CorrectionReading>(minOf(6, candidates.size))
+        for ((entry, score) in candidates) {
+            val weight = (score / maxOf(entry.frequency, 1L)).coerceIn(1e-6, 1.0)
+            if (inflected && (weight < 0.85 || score < 2_000.0)) continue
+            val legacyEligible =
+                !inflected &&
+                    (
+                        elongated ||
+                            (normalized.length >= 4 && score >= 4_000.0) ||
+                            (normalized.length == 3 && weight >= 0.85 && score >= 75_000.0)
+                    )
+            val tier = if (legacyEligible) EditTier.ONE_EDIT_ADJACENT else EditTier.ONE_EDIT_DISTANT
+            out.add(CorrectionReading(entry.original, weight, tier))
+            if (out.size >= 6) break
+        }
+        return out
+    }
+
     private fun arabicCorrection(word: String): String? {
         if (word.any { it in '\u064B'..'\u065F' || it == '\u0670' || it == 'ـ' }) return null
         if (word.length < 2 || word.length > 32) return null
@@ -1318,6 +1415,13 @@ class WordDictionary private constructor(
      */
     private fun looksInflected(normalized: String): Boolean {
         if (isCliticDecomposable(normalized)) return true
+        // Levantine demonstrative clitic هال- + noun: هالقمر, بهالسهوله, لهالدرجه.
+        for (prefix in LEVANTINE_DEMONSTRATIVE_PREFIXES) {
+            if (normalized.startsWith(prefix) && normalized.length - prefix.length >= 2) {
+                val stem = normalized.substring(prefix.length)
+                if (exact.containsKey("ال$stem") || exact.containsKey(stem)) return true
+            }
+        }
         // Colloquial negation wraps a known form: مافيش / مابديش retain the final ش.
         if (normalized.startsWith("ما") && normalized.endsWith('ش') && normalized.length >= 5) {
             val withoutSuffix = normalized.dropLast(1)
@@ -1681,6 +1785,9 @@ class WordDictionary private constructor(
                 "ي",
                 "و",
             )
+
+        /** Levantine demonstrative clitic prefixes (هالـ = هذا الـ). */
+        private val LEVANTINE_DEMONSTRATIVE_PREFIXES = listOf("وهال", "فهال", "بهال", "لهال", "هال")
 
         /** Clitic prefix as typed, and what the bare word starts with in its place. */
         private val ARABIC_CLITIC_PREFIXES =
