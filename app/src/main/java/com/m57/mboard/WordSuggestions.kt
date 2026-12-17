@@ -438,6 +438,14 @@ class WordSuggestions(
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learnedNext, userWords)
         val neutralReading = correctionReading(typed, language, model, scorer, evidence = null)
+        val exactCandidates = model.dictionary.completions(typed, 8, dialect)
+        val rawSplit =
+            if (!userKnowsTyped) {
+                splitSuggestionFrom(typed, language, context, dialect, model, scorer, exactCandidates)
+            } else {
+                null
+            }
+        var splitVetoedCorrection = false
         val autoCorrection =
             if (allowAutoCorrect) {
                 val reading =
@@ -446,20 +454,25 @@ class WordSuggestions(
                     } else {
                         correctionReading(typed, language, model, scorer, evidence)
                     }
-                applyCorrectionGuards(typed, reading, language, context, model, scorer)
-            } else {
-                null
-            }
-        val exactCandidates = model.dictionary.completions(typed, 8, dialect)
-        val hint =
-            if (autoCorrection == null && allowLikelyIntended && !userKnowsTyped) {
-                likelyIntendedFrom(typed, language, model.dictionary, exactCandidates)
+                val guarded = applyCorrectionGuards(typed, reading, language, context, model, scorer)
+                if (guarded != null && shouldVetoCorrectionForSplit(typed, guarded, rawSplit, language, scorer)) {
+                    splitVetoedCorrection = true
+                    null
+                } else {
+                    guarded
+                }
             } else {
                 null
             }
         val split =
-            if (!userKnowsTyped) {
-                splitSuggestionFrom(typed, language, context, dialect, model, scorer, exactCandidates)
+            if (splitVetoedCorrection && rawSplit != null) {
+                Split(rawSplit.text, strong = true, stray = rawSplit.stray, score = rawSplit.score, minHalfFreq = rawSplit.minHalfFreq)
+            } else {
+                rawSplit
+            }
+        val hint =
+            if (autoCorrection == null && allowLikelyIntended && !userKnowsTyped && !splitVetoedCorrection) {
+                likelyIntendedFrom(typed, language, model.dictionary, exactCandidates)
             } else {
                 null
             }
@@ -492,7 +505,9 @@ class WordSuggestions(
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learned, emptyMap())
         val reading = correctionReading(word, language, model, scorer, evidence) ?: return null
-        return applyCorrectionGuards(word, reading, language, context, model, scorer)
+        val guarded = applyCorrectionGuards(word, reading, language, context, model, scorer) ?: return null
+        val split = splitSuggestionFrom(word, language, context, dialect, model, scorer)
+        return if (shouldVetoCorrectionForSplit(word, guarded, split, language, scorer)) null else guarded
     }
 
     private fun applyCorrectionGuards(
@@ -583,7 +598,39 @@ class WordSuggestions(
     class Split(
         val text: String,
         val strong: Boolean,
+        val stray: Boolean = false,
+        val score: Double = Double.NEGATIVE_INFINITY,
+        val minHalfFreq: Long = 0L,
     )
+
+    private fun shouldVetoCorrectionForSplit(
+        typed: String,
+        correction: String,
+        split: Split?,
+        language: Language,
+        scorer: Scorer,
+    ): Boolean {
+        if (split == null || language.script != Script.LATIN) return false
+        val lower = typed.lowercase(Locale.ROOT)
+        if (lower in language.contractions) return false
+        // A doubled-letter typo (aare -> are, thhe -> the) is almost never a missed space.
+        if (lower.length == correction.length + 1) {
+            val corrLower = correction.lowercase(Locale.ROOT)
+            val isDoubled =
+                (0 until lower.length - 1).any { i ->
+                    lower[i] == lower[i + 1] &&
+                        lower.substring(0, i) + lower.substring(i + 1) == corrLower
+                }
+            if (isDoubled) return false
+        }
+        val correctionScore = ln(scorer.probability(correction, includeUserWords = false)) - FUZZY_COST
+        if (split.stray) return split.score >= correctionScore - SPLIT_STRAY_VETO_MARGIN
+        if (split.strong && split.score >= correctionScore - SPLIT_STRONG_VETO_MARGIN) return true
+        // When both halves are very frequent (e.g. "I hope", "a problem", "to his"), allow a wider
+        // log-prob margin since a two-word joint probability pays an extra word factor.
+        val margin = if (split.minHalfFreq >= SPLIT_COMMON_HALF) SPLIT_COMMON_VETO_MARGIN else SPLIT_VETO_MARGIN
+        return split.score >= correctionScore - margin
+    }
 
     /**
      * Suggest-only: the typed word read as two words with the space missed ("fixit", "fixxit" → "fix it").
@@ -621,38 +668,59 @@ class WordSuggestions(
         // A listed word stays a word unless it is rare (alot, thankyou); common ones (tome, manor) are not split.
         val wholeFrequency = model.dictionary.frequency(word)
         if (wholeFrequency >= SPLIT_LISTED_MAX) return null
-        // A one-word typo reading (godo → good, namme → name) wins over a split: the strip already offers it.
-        if (model.dictionary.correctionOptions(word).isNotEmpty()) return null
 
         fun share(reading: WordDictionary.SplitReading): Double {
             val row = model.next[matchKey(reading.left)] ?: return 0.0
             return row.count(candidateKey(reading.right)).toDouble() / maxOf(row.total, 1L)
         }
-        // A listed (rare) whole word needs a clearly common pair. Otherwise the pair is an observed sequence, or both
-        // halves are very common words (the next-word table keeps only each word's top followers).
+        // A listed (rare) whole word needs a clearly common pair. Otherwise the pair is an observed sequence,
+        // both halves are very common words, or a non-stray pair combines a high-frequency word with an attested word.
         val listed = wholeFrequency > 0
 
         fun common(reading: WordDictionary.SplitReading) =
             minOf(model.dictionary.frequency(reading.left), model.dictionary.frequency(reading.right)) >= SPLIT_COMMON_HALF
+
+        fun attestedPair(reading: WordDictionary.SplitReading): Boolean {
+            if (reading.stray) return false
+            val lf = model.dictionary.frequency(reading.left)
+            val rf = model.dictionary.frequency(reading.right)
+            return maxOf(lf, rf) >= SPLIT_COMMON_HALF && minOf(lf, rf) >= SPLIT_ATTESTED_HALF
+        }
         val known =
             readings.filter {
                 if (listed) {
                     share(it) >= SPLIT_STRONG_SHARE && maxOf(it.left.length, it.right.length) > 2
                 } else {
                     share(it) >= SPLIT_MIN_SHARE ||
-                        common(it)
+                        common(it) ||
+                        attestedPair(it)
                 }
             }
-        val best =
-            known.maxByOrNull { reading ->
-                val l = written(reading.left, language)
-                val r = written(reading.right, language)
-                val second = Scorer(model, context + l, language, dialect, emptyMap(), emptyMap())
+        var best: WordDictionary.SplitReading? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (reading in known) {
+            val l = written(reading.left, language)
+            val r = written(reading.right, language)
+            val second = Scorer(model, context + l, language, dialect, emptyMap(), emptyMap())
+            val score =
                 ln(first.probability(l, includeUserWords = false, includeLearned = false)) +
                     ln(second.probability(r, includeUserWords = false, includeLearned = false)) -
-                    if (reading.stray) STRAY_COST else 0.0
-            } ?: return null
-        return Split("${written(best.left, language)} ${written(best.right, language)}", share(best) >= SPLIT_STRONG_SHARE)
+                    if (reading.stray) STRAY_COST else SPLIT_COST
+            if (score > bestScore) {
+                bestScore = score
+                best = reading
+            }
+        }
+        val chosen = best ?: return null
+        val isStrong = share(chosen) >= SPLIT_STRONG_SHARE
+        val minHalfFreq = minOf(model.dictionary.frequency(chosen.left), model.dictionary.frequency(chosen.right))
+        return Split(
+            "${written(chosen.left, language)} ${written(chosen.right, language)}",
+            isStrong,
+            chosen.stray,
+            bestScore,
+            minHalfFreq,
+        )
     }
 
     private fun strongLiteral(
@@ -1220,8 +1288,14 @@ class WordSuggestions(
         const val CONFUSION_COST = 1.0
         const val CONFUSION_PROMOTE_RATIO = 1.5
         const val STRAY_COST = 3.0
+        const val SPLIT_COST = 1.2
+        const val SPLIT_VETO_MARGIN = 1.5
+        const val SPLIT_COMMON_VETO_MARGIN = 4.2
+        const val SPLIT_STRONG_VETO_MARGIN = 3.5
+        const val SPLIT_STRAY_VETO_MARGIN = 0.5
         const val SPLIT_LISTED_MAX = 6000L
         const val SPLIT_COMMON_HALF = 100_000L
+        const val SPLIT_ATTESTED_HALF = 3_000L
         const val SPLIT_MIN_SHARE = 0.002
         const val SPLIT_STRONG_SHARE = 0.02
         const val SPLIT_PREFIX_BLOCK = 1_000L
