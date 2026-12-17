@@ -123,6 +123,7 @@ object Tokens {
     // Sizes in dp.
     const val ICON = 24
     const val ICON_SMALL = 20
+    const val ICON_BADGE = 12
     const val TARGET_MIN = 48
     const val TOOLBAR_HEIGHT = 48
     const val STRIP_HEIGHT = 40

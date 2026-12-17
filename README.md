@@ -20,7 +20,7 @@ An offline English/Arabic Android keyboard. No network permission; sound and vib
 ## Toolbar
 
 - Clipboard: pinned and recent plain-text clips, deletion undo, explicit bulk-clear confirmation.
-- Emoji: type English names or common Arabic words; browse categories; hold an emoji to favorite it.
+- Emoji: type English names or common Arabic words; browse categories; hold an emoji to favorite it, or hold in Recent to pin up to 8 emoji to the edge-swipe panel.
 - Text tools: arrows, line boundaries, select all, copy/cut/paste, host-app undo/redo, selected-text upper/lowercase, and Arabic mark removal.
 - More tools/settings: text tools, offline calculator, saved phrases, Text Lab, settings, and system keyboard picker. In panels, Return replaces the text-tools slot instead of widening the toolbar.
 - Private: pauses learning/history recording, not ordinary dictionary suggestions. Password fields offer only input-independent bundled choices and block personal phrases, history capture, and automatic correction. The user's suggestions setting controls the strip; apps' no-suggestions flags do not override it. App-requested no-learning fields prevent recording new learned words. Learned words, next-word pairs and rejected autocorrections stay on the device. Word and pair counts fade in 14-day steps when loaded; a new entry gets a full first window. Undoing a correction remembers that specific replacement across fields, unless recording is paused. Manually picking it clears that rejection; the learned-word protection is independent. Delete learned words clears all three stores.
@@ -59,7 +59,7 @@ Native single-choice dialogs replace inline spinners. The page header stays outs
 - Up to 30 unpinned and 30 pinned clips. Clips larger than 20,000 characters are skipped, never silently truncated.
 - Expired clips are purged from storage when the store is opened/read or its retention changes. While the app process is stopped, expiry is enforced on the next access; this is not a background deletion scheduler.
 - Pinned clips do not expire; deleting a pin is explicit. Individual deletion has undo while the panel remains open; undo cannot revive an expired clip or overwrite a newer copy of the same text.
-- Recent emoji: 40; favorites: 60. All is the default browsing category; an empty Recent tab stays empty rather than showing the whole catalogue. Private mode does not delete existing history.
+- Recent emoji: 40; favorites: 60; pinned side-panel emoji: 8 (preserved when clearing recent). All is the default browsing category; an empty Recent tab stays empty rather than showing the whole catalogue. Private mode does not delete existing history.
 - App data is excluded from Android cloud backup and device transfer.
 - Text actions are routed through the active app's InputConnection. Some apps do not implement undo/redo or cursor key events; mboard reports unsupported context-menu actions instead of pretending success. Text-tool panels are disabled in password/app no-learning fields before reading selected text. Selection transforms recheck editor/observed selection versions and selected content; the host API does not offer an atomic compare-and-replace guarantee.
 

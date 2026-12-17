@@ -136,6 +136,11 @@ class OneHandSurface(
         invalidate()
     }
 
+    /** Rebuilds the emoji side panel if it is currently visible (e.g. after pinning/unpinning in Recent). */
+    fun refreshEmoji() {
+        if (panels.any { it.view === emojiGrid && it.shown }) fillEmojiGrid()
+    }
+
     private fun cellParams() =
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
             val gap = ui.dp(Tokens.KEY_GAP / 2)

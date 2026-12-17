@@ -2,12 +2,16 @@ package com.m57.mboard
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -179,7 +183,7 @@ class EmojiPanel(
         val values =
             when (active) {
                 "Favorites" -> history.favorites().mapNotNull(byText::get)
-                "Recent" -> history.recent().mapNotNull(byText::get)
+                "Recent" -> history.sidePanel().mapNotNull(byText::get)
                 "All" -> all
                 else -> all.filter { it.category == active }
             }
@@ -194,7 +198,7 @@ class EmojiPanel(
                 },
             )
         empty.visibility = if (values.isEmpty()) View.VISIBLE else View.GONE
-        adapter.setItems(values)
+        adapter.setItems(values, recentMode = active == "Recent")
     }
 
     override fun onDetachedFromWindow() {
@@ -203,19 +207,33 @@ class EmojiPanel(
     }
 }
 
+private class EmojiCell(
+    val container: FrameLayout,
+    val glyph: TextView,
+    val pinBadge: ImageView,
+    val fill: GradientDrawable,
+)
+
 private class EmojiAdapter(
     private val ui: BoardUi,
     private val history: EmojiHistory,
     private val mayRecord: () -> Boolean,
     private val onPick: (String) -> Unit,
-    private val onFavoriteChanged: () -> Unit,
+    private val onStateChanged: () -> Unit,
 ) : BaseAdapter() {
     private var items = emptyList<Emoji>()
     private var favorites = emptySet<String>()
+    private var pinned = emptySet<String>()
+    private var recentMode = false
 
-    fun setItems(values: List<Emoji>) {
+    fun setItems(
+        values: List<Emoji>,
+        recentMode: Boolean,
+    ) {
         items = values
+        this.recentMode = recentMode
         favorites = history.favorites().toSet()
+        pinned = history.pinned().toSet()
         notifyDataSetChanged()
     }
 
@@ -225,45 +243,120 @@ private class EmojiAdapter(
 
     override fun getItemId(position: Int) = position.toLong()
 
+    private fun createCell(): EmojiCell {
+        val ripple = ui.ripple()
+        val fill = ripple.getDrawable(0) as GradientDrawable
+        val glyph =
+            ui.label("", Tokens.KEY_POPUP).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, ui.dp(Tokens.SPACE_1), 0, ui.dp(Tokens.SPACE_1))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        val pinBadge =
+            ImageView(ui.context).apply {
+                setImageResource(R.drawable.ic_push_pin_fill1)
+                imageTintList = ColorStateList.valueOf(ui.accentInk)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+            }
+        val container =
+            FrameLayout(ui.context).apply {
+                minimumHeight = ui.dp(Tokens.TARGET_MIN)
+                minimumWidth = ui.dp(Tokens.TARGET_MIN)
+                isClickable = true
+                isFocusable = true
+                background = ripple
+                addView(
+                    glyph,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    ),
+                )
+                addView(
+                    pinBadge,
+                    FrameLayout
+                        .LayoutParams(
+                            ui.dp(Tokens.ICON_BADGE),
+                            ui.dp(Tokens.ICON_BADGE),
+                            Gravity.TOP or Gravity.END,
+                        ).apply {
+                            val inset = ui.dp(Tokens.SPACE_1)
+                            marginEnd = inset
+                            topMargin = inset
+                        },
+                )
+            }
+        return EmojiCell(container, glyph, pinBadge, fill).also { container.tag = it }
+    }
+
     override fun getView(
         position: Int,
         convertView: View?,
         parent: ViewGroup,
     ): View {
-        val cell =
-            (convertView as? TextView) ?: ui.label("", Tokens.KEY_POPUP).apply {
-                gravity = Gravity.CENTER
-                minHeight = ui.dp(Tokens.TARGET_MIN)
-                minWidth = ui.dp(Tokens.TARGET_MIN)
-                setPadding(0, ui.dp(Tokens.SPACE_1), 0, ui.dp(Tokens.SPACE_1))
-                isFocusable = true
-                background = ui.ripple()
-            }
+        val cell = (convertView?.tag as? EmojiCell) ?: createCell()
         val emoji = items[position]
-        val favorite = emoji.text in favorites
-        cell.text = emoji.text
-        cell.contentDescription =
-            if (favorite) {
-                ui.context.getString(R.string.emoji_cell_favorite_a11y, emoji.name)
-            } else {
-                emoji.name
+        val isPinned = recentMode && emoji.text in pinned
+        val isFavorite = !recentMode && emoji.text in favorites
+        cell.glyph.text = emoji.text
+        cell.pinBadge.visibility = if (isPinned) View.VISIBLE else View.GONE
+        cell.fill.setColor(
+            when {
+                isPinned -> ui.accentContainer
+                isFavorite -> ui.modifier
+                else -> Color.TRANSPARENT
+            },
+        )
+        cell.container.contentDescription =
+            when {
+                isPinned -> ui.context.getString(R.string.emoji_cell_pinned_a11y, emoji.name)
+                isFavorite -> ui.context.getString(R.string.emoji_cell_favorite_a11y, emoji.name)
+                else -> emoji.name
             }
-        cell.tooltipText = emoji.name
-        cell.backgroundTintList = ColorStateList.valueOf(if (favorite) ui.modifier else ui.background)
+        cell.container.tooltipText = emoji.name
         // The service records recent emoji only after the editor accepts the commit.
-        cell.setOnClickListener { onPick(emoji.text) }
-        cell.setOnLongClickListener {
-            val message =
-                if (!mayRecord()) {
-                    R.string.emoji_favorites_paused
+        cell.container.setOnClickListener { onPick(emoji.text) }
+        cell.container.setOnLongClickListener {
+            val message: String? =
+                if (recentMode) {
+                    if (!mayRecord()) {
+                        ui.context.getString(R.string.emoji_pins_paused)
+                    } else {
+                        when (history.togglePinned(emoji.text)) {
+                            EmojiHistory.PinResult.PINNED -> {
+                                onStateChanged()
+                                ui.context.getString(R.string.emoji_pin_added)
+                            }
+
+                            EmojiHistory.PinResult.UNPINNED -> {
+                                onStateChanged()
+                                ui.context.getString(R.string.emoji_pin_removed)
+                            }
+
+                            EmojiHistory.PinResult.LIMIT_REACHED -> {
+                                ui.context.getString(R.string.emoji_pin_limit, EmojiHistory.MAX_PINNED)
+                            }
+
+                            null -> {
+                                null
+                            }
+                        }
+                    }
+                } else if (!mayRecord()) {
+                    ui.context.getString(R.string.emoji_favorites_paused)
                 } else {
                     history.toggleFavorite(emoji.text)
-                    onFavoriteChanged()
-                    if (history.isFavorite(emoji.text)) R.string.emoji_favorite_added else R.string.emoji_favorite_removed
+                    onStateChanged()
+                    ui.context.getString(
+                        if (history.isFavorite(emoji.text)) R.string.emoji_favorite_added else R.string.emoji_favorite_removed,
+                    )
                 }
-            Toast.makeText(ui.context, message, Toast.LENGTH_SHORT).show()
+            if (message != null) Toast.makeText(ui.context, message, Toast.LENGTH_SHORT).show()
             true
         }
-        return cell
+        return cell.container
     }
 }

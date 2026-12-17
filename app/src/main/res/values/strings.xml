@@ -291,6 +291,10 @@ Percent: 50%% means 0.5.</string>
     <string name="emoji_favorites_paused">Favorites paused in private mode</string>
     <string name="emoji_favorite_added">Added to favorites</string>
     <string name="emoji_favorite_removed">Removed from favorites</string>
+    <string name="emoji_pins_paused">Pinned emoji paused in private mode</string>
+    <string name="emoji_pin_added">Pinned to side panel</string>
+    <string name="emoji_pin_removed">Unpinned from side panel</string>
+    <string name="emoji_pin_limit">Maximum %1$d pinned emoji</string>
     <string name="emoji_browse_all">Browse all emoji</string>
     <string name="emoji_search_hint">Search emoji</string>
     <string name="emoji_search_empty_a11y">Emoji search, empty</string>
@@ -337,7 +341,7 @@ Only clips copied while mboard is visible appear here. Sensitive clips and clips
     <string name="clip_delete">Delete clip</string>
 
     <!-- Emoji panel -->
-    <string name="emoji_clear_recent_a11y">Clear recent emoji, keeps favorites</string>
+    <string name="emoji_clear_recent_a11y">Clear recent emoji, keeps favorites and pinned</string>
     <string name="emoji_clear_recent_tooltip">Clear recent</string>
     <string name="emoji_confirm_clear_recent">Tap again to clear recent</string>
     <string name="emoji_confirm_clear_recent_a11y">Confirm clearing recent emoji</string>
@@ -359,6 +363,7 @@ Only clips copied while mboard is visible appear here. Sensitive clips and clips
     <string name="emoji_empty_favorites">Hold any emoji to save it here.</string>
     <string name="emoji_empty_category">No emoji in this category on this device.</string>
     <string name="emoji_cell_favorite_a11y">%1$s, favorite</string>
+    <string name="emoji_cell_pinned_a11y">%1$s, pinned</string>
 
     <!-- One-handed rail & edge panels -->
     <string name="one_hand_position_a11y">One-handed keyboard position</string>

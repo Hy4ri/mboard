@@ -297,7 +297,7 @@ class MboardService : InputMethodService() {
                 settings.dialPadEdge,
                 settings.emojiEdge,
                 ::onKey,
-                { if (fieldPolicy.password) emptyList() else emojiHistory.recent() },
+                { if (fieldPolicy.password) emptyList() else emojiHistory.sidePanel() },
                 ::pasteEmoji,
                 { setMode(Mode.EMOJI) },
             ) { settings.oneHandMode = it }
@@ -535,6 +535,7 @@ class MboardService : InputMethodService() {
             }
         }
         keyboardSurface?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
+        if (keysVisible) keyboardSurface?.refreshEmoji()
         keyboard?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
         clipPanel?.visibility = if (next == Mode.CLIPBOARD) View.VISIBLE else View.GONE
         emojiPanel?.visibility = if (next == Mode.EMOJI) View.VISIBLE else View.GONE

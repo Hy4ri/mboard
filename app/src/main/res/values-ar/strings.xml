@@ -295,6 +295,10 @@
     <string name="emoji_favorites_paused">المفضلة متوقّفة مؤقتاً في الوضع الخاص</string>
     <string name="emoji_favorite_added">أُضيف إلى المفضلة</string>
     <string name="emoji_favorite_removed">أُزيل من المفضلة</string>
+    <string name="emoji_pins_paused">تثبيت الرموز متوقّف مؤقتاً في الوضع الخاص</string>
+    <string name="emoji_pin_added">ثُبِّت في اللوحة الجانبية</string>
+    <string name="emoji_pin_removed">أُلغي تثبيته من اللوحة الجانبية</string>
+    <string name="emoji_pin_limit">الحد الأقصى %1$d رموز مثبَّتة</string>
     <string name="emoji_browse_all">تصفّح كل الرموز التعبيرية</string>
     <string name="emoji_search_hint">البحث في الرموز التعبيرية</string>
     <string name="emoji_search_empty_a11y">البحث في الرموز التعبيرية، فارغ</string>
@@ -349,7 +353,7 @@
     <string name="clip_delete">حذف العنصر</string>
 
     <!-- Emoji panel -->
-    <string name="emoji_clear_recent_a11y">مسح الرموز الأخيرة مع إبقاء المفضلة</string>
+    <string name="emoji_clear_recent_a11y">مسح الرموز الأخيرة مع إبقاء المفضلة والمثبَّتة</string>
     <string name="emoji_clear_recent_tooltip">مسح الأخيرة</string>
     <string name="emoji_confirm_clear_recent">اضغط مرة أخرى لمسح الأخيرة</string>
     <string name="emoji_confirm_clear_recent_a11y">تأكيد مسح الرموز التعبيرية الأخيرة</string>
@@ -371,6 +375,7 @@
     <string name="emoji_empty_favorites">اضغط مطوّلاً على أي رمز لحفظه هنا.</string>
     <string name="emoji_empty_category">لا توجد رموز في هذه الفئة على هذا الجهاز.</string>
     <string name="emoji_cell_favorite_a11y">%1$s، في المفضلة</string>
+    <string name="emoji_cell_pinned_a11y">%1$s، مثبَّت</string>
 
     <!-- One-handed rail & edge panels -->
     <string name="one_hand_position_a11y">موضع لوحة المفاتيح لليد الواحدة</string>
