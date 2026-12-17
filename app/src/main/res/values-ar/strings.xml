@@ -331,6 +331,7 @@
     <string name="emoji_action_favorite">اضغط مطوّلاً للإضافة إلى المفضلة</string>
     <string name="emoji_action_unfavorite">اضغط مطوّلاً للإزالة من المفضلة</string>
     <string name="emoji_browse_all">تصفّح كل الرموز التعبيرية</string>
+    <string name="emoji_back_to_keyboard">العودة إلى لوحة المفاتيح</string>
     <string name="emoji_search_hint">البحث في الرموز التعبيرية</string>
     <string name="emoji_search_empty_a11y">البحث في الرموز التعبيرية، فارغ</string>
     <string name="emoji_search_query_a11y">البحث في الرموز التعبيرية: %1$s</string>
@@ -396,7 +397,6 @@
     <string name="emoji_clear_recent_tooltip">مسح الأخيرة</string>
     <string name="emoji_confirm_clear_recent">اضغط مرة أخرى لمسح الأخيرة</string>
     <string name="emoji_confirm_clear_recent_a11y">تأكيد مسح الرموز التعبيرية الأخيرة</string>
-    <string name="emoji_header_category">رموز تعبيرية · %1$s</string>
     <string name="emoji_cat_recent">الأخيرة</string>
     <string name="emoji_cat_favorites">المفضلة</string>
     <string name="emoji_cat_all">الكل</string>

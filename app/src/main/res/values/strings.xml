@@ -319,6 +319,7 @@ Percent: 50%% means 0.5.</string>
     <string name="emoji_action_favorite">Hold to favorite</string>
     <string name="emoji_action_unfavorite">Hold to unfavorite</string>
     <string name="emoji_browse_all">Browse all emoji</string>
+    <string name="emoji_back_to_keyboard">Back to keyboard</string>
     <string name="emoji_search_hint">Search emoji</string>
     <string name="emoji_search_empty_a11y">Emoji search, empty</string>
     <string name="emoji_search_query_a11y">Emoji search: %1$s</string>
@@ -376,7 +377,6 @@ You can still paste your current system clipboard with the paste button above.</
     <string name="emoji_clear_recent_tooltip">Clear recent</string>
     <string name="emoji_confirm_clear_recent">Tap again to clear recent</string>
     <string name="emoji_confirm_clear_recent_a11y">Confirm clearing recent emoji</string>
-    <string name="emoji_header_category">Emoji · %1$s</string>
     <string name="emoji_cat_recent">Recent</string>
     <string name="emoji_cat_favorites">Favorites</string>
     <string name="emoji_cat_all">All</string>

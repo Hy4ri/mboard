@@ -21,7 +21,10 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import com.m57.mboard.KeyboardView.DeleteRepeat
 import java.util.Locale
@@ -90,6 +93,10 @@ class MboardService : InputMethodService() {
     private var auxiliary: LinearLayout? = null
     private var panelBody: FrameLayout? = null
     private var toolbar: LinearLayout? = null
+    private var toolbarScroll: HorizontalScrollView? = null
+    private var emojiSearchBar: LinearLayout? = null
+    private var emojiSearchQueryView: TextView? = null
+    private var emojiSearchClearButton: ImageButton? = null
     private var keyboardRoot: View? = null
     private lateinit var ui: BoardUi
     private lateinit var settings: BoardSettings
@@ -190,6 +197,7 @@ class MboardService : InputMethodService() {
         planExecutor.shutdownNow()
         emojiHandler.removeCallbacksAndMessages(null)
         keyboard?.cancelTouch()
+        emojiPanel?.cancelInteractions()
         TrackpadService.connected?.dismiss()
         clipboard.removePrimaryClipChangedListener(clipListener)
         settings.unregisterListener(settingsListener)
@@ -342,14 +350,25 @@ class MboardService : InputMethodService() {
         emojiPanel =
             EmojiPanel(
                 this,
-                { setMode(Mode.EMOJI_SEARCH) },
-                ::pasteEmoji,
+                onBackToKeys = { setMode(Mode.KEYS) },
+                onSearch = { setMode(Mode.EMOJI_SEARCH) },
+                onPick = ::pasteEmoji,
+                onBackspace = ::backspaceFromEmojiPanel,
+                onRepeatBackspace = ::repeatBackspaceFromEmojiPanel,
             ) { keyboardSurface?.refreshEmoji() }.apply {
                 loadFailed = emojiLoadFailed
                 recordingEnabled = !historyPaused
                 privateMode = historyPaused
             }
         toolbar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        toolbarScroll =
+            HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                isHorizontalFadingEdgeEnabled = true
+                setFadingEdgeLength(ui.dp(Tokens.SPACE_5))
+                addView(toolbar)
+            }
+        emojiSearchBar = buildEmojiSearchBar().apply { visibility = View.GONE }
         auxiliary =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -363,6 +382,11 @@ class MboardService : InputMethodService() {
             }
         panelBody = body
         val fill = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        val topBar =
+            FrameLayout(this).apply {
+                addView(toolbarScroll, FrameLayout.LayoutParams(fill))
+                addView(emojiSearchBar, FrameLayout.LayoutParams(fill))
+            }
         keyboardSurface =
             OneHandSurface(
                 this,
@@ -384,15 +408,7 @@ class MboardService : InputMethodService() {
                 clipChildren = false
                 clipToPadding = false
                 setBackgroundColor(ui.background)
-                addView(
-                    HorizontalScrollView(this@MboardService).apply {
-                        isHorizontalScrollBarEnabled = false
-                        isHorizontalFadingEdgeEnabled = true
-                        setFadingEdgeLength(ui.dp(Tokens.SPACE_5))
-                        addView(toolbar)
-                    },
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(Tokens.TOOLBAR_HEIGHT)),
-                )
+                addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(Tokens.TOOLBAR_HEIGHT)))
                 addView(auxiliary, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(Tokens.STRIP_HEIGHT)))
                 addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kv.keysHeight))
                 setOnApplyWindowInsetsListener { target, insets ->
@@ -581,6 +597,7 @@ class MboardService : InputMethodService() {
         suggestionHandler.removeCallbacks(refreshSuggestions)
         suggestionHandler.removeCallbacks(refreshAfterDeleteRepeat)
         keyboard?.cancelTouch()
+        if (next != Mode.EMOJI) emojiPanel?.cancelInteractions()
         suggestionHandler.removeCallbacks(refreshAfterCursorScrub)
         val previous = mode
         if (previous != next) {
@@ -615,6 +632,10 @@ class MboardService : InputMethodService() {
         keyboardSurface?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
         if (keysVisible) keyboardSurface?.refreshEmoji()
         keyboard?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
+        val searchingEmoji = next == Mode.EMOJI_SEARCH
+        toolbarScroll?.visibility = if (searchingEmoji) View.GONE else View.VISIBLE
+        emojiSearchBar?.visibility = if (searchingEmoji) View.VISIBLE else View.GONE
+        if (searchingEmoji) updateEmojiSearchBar()
         clipPanel?.visibility = if (next == Mode.CLIPBOARD) View.VISIBLE else View.GONE
         emojiPanel?.visibility = if (next == Mode.EMOJI) View.VISIBLE else View.GONE
         clipPanel?.historyPaused = historyPaused
@@ -646,6 +667,10 @@ class MboardService : InputMethodService() {
             val trackpad = TrackpadService.connected
             if (trackpad?.isShowing == true) {
                 trackpad.dismiss()
+                return true
+            }
+            if (mode == Mode.EMOJI_SEARCH) {
+                setMode(Mode.EMOJI)
                 return true
             }
             if (mode != Mode.KEYS) {
@@ -1118,15 +1143,7 @@ class MboardService : InputMethodService() {
             }
 
             Mode.EMOJI_SEARCH -> {
-                // Field and results share the row evenly, never below a readable field width.
-                bar.addView(
-                    emojiSearchField().apply { minimumWidth = ui.dp(Tokens.TARGET_MIN * 3) },
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 11f).apply {
-                        marginStart = ui.dp(Tokens.SPACE_2)
-                        marginEnd = ui.dp(Tokens.SPACE_1)
-                    },
-                )
-                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                updateEmojiSearchBar()
                 val matches = emojiSearchResults()
                 if (matches.isEmpty()) {
                     val status =
@@ -1138,50 +1155,58 @@ class MboardService : InputMethodService() {
                                 else -> R.string.emoji_type_to_search
                             },
                         )
-                    row.addView(
-                        ui.label(status, Tokens.TEXT_BODY, true).apply { setPadding(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_2), 0) },
-                    )
-                }
-                matches.forEachIndexed { index, emoji ->
-                    row.addView(
-                        ui.button(emoji.text) { pasteEmoji(emoji.text) }.apply {
-                            textSize = Tokens.TEXT_EMOJI
-                            setPadding(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_2), 0)
-                            includeFontPadding = false
-                            // The first result is what the Pick key inserts, so it is visibly selected.
-                            background =
-                                ui.ripple(if (index == 0 && query.isNotBlank()) ui.accentContainer else Color.TRANSPARENT)
-                            contentDescription = emoji.name
-                            setOnLongClickListener {
-                                if (!historyPaused) emojiHistory.toggleFavorite(emoji.text)
-                                message(
-                                    if (historyPaused) {
-                                        R.string.emoji_favorites_paused
-                                    } else if (emojiHistory.isFavorite(emoji.text)) {
-                                        R.string.emoji_favorite_added
-                                    } else {
-                                        R.string.emoji_favorite_removed
-                                    },
-                                )
-                                true
-                            }
+                    bar.addView(
+                        ui.label(status, Tokens.TEXT_BODY, true).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPaddingRelative(ui.dp(Tokens.SPACE_4), 0, ui.dp(Tokens.SPACE_4), 0)
                         },
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT),
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT),
+                    )
+                } else {
+                    val row =
+                        LinearLayout(this).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPaddingRelative(ui.dp(Tokens.SPACE_1), 0, ui.dp(Tokens.SPACE_1), 0)
+                        }
+                    matches.forEachIndexed { index, emoji ->
+                        row.addView(
+                            ui.button(emoji.text) { pasteEmoji(emoji.text) }.apply {
+                                textSize = Tokens.TEXT_EMOJI
+                                minWidth = ui.dp(Tokens.TARGET_MIN)
+                                minimumWidth = ui.dp(Tokens.TARGET_MIN)
+                                setPadding(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_2), 0)
+                                includeFontPadding = false
+                                // The first result is what the Pick key inserts, so it is visibly selected.
+                                background =
+                                    ui.ripple(if (index == 0 && query.isNotBlank()) ui.accentContainer else Color.TRANSPARENT)
+                                contentDescription = emoji.name
+                                setOnLongClickListener {
+                                    if (!historyPaused) emojiHistory.toggleFavorite(emoji.text)
+                                    message(
+                                        if (historyPaused) {
+                                            R.string.emoji_favorites_paused
+                                        } else if (emojiHistory.isFavorite(emoji.text)) {
+                                            R.string.emoji_favorite_added
+                                        } else {
+                                            R.string.emoji_favorite_removed
+                                        },
+                                    )
+                                    true
+                                }
+                            },
+                            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT),
+                        )
+                    }
+                    bar.addView(
+                        HorizontalScrollView(this).apply {
+                            isHorizontalScrollBarEnabled = false
+                            isHorizontalFadingEdgeEnabled = true
+                            setFadingEdgeLength(ui.dp(Tokens.SPACE_4))
+                            addView(row)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT),
                     )
                 }
-                bar.addView(
-                    HorizontalScrollView(this).apply {
-                        isHorizontalScrollBarEnabled = false
-                        isHorizontalFadingEdgeEnabled = true
-                        setFadingEdgeLength(ui.dp(Tokens.SPACE_4))
-                        addView(row)
-                    },
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 11f),
-                )
-                bar.addView(
-                    ui.icon(R.drawable.ic_apps, getString(R.string.emoji_browse_all)) { setMode(Mode.EMOJI) },
-                    LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
-                )
             }
 
             // Keys: the persistent strip above. Clipboard and emoji browsing hide this row; their panels own the header.
@@ -1219,86 +1244,113 @@ class MboardService : InputMethodService() {
         return StripPlanner.SavedAddresses(typed, matches)
     }
 
-    /** Recent emoji while the query is empty, ranked matches once typing starts. */
+    /** Pinned + recent emoji while the query is empty, ranked matches once typing starts. */
     private fun emojiSearchResults(): List<Emoji> {
         if (query.isNotBlank()) return Emojis.search(this, query).take(40)
         if (historyPaused) return emptyList()
         val catalogue = Emojis.cached().associateBy { it.text }
-        return emojiHistory.recent().take(40).map { catalogue[it] ?: Emoji(it, it) }
+        return emojiHistory.sidePanel().take(40).map { catalogue[it] ?: Emoji(it, it) }
     }
 
-    /** Looks like a real search box: icon, typed text with a caret, and a clear button. */
-    private fun emojiSearchField(): LinearLayout {
+    /** Full-width search bar shown only after tapping Search in the emoji panel. */
+    private fun buildEmojiSearchBar(): LinearLayout {
+        val bar =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(ui.background)
+            }
+        bar.addView(
+            ui.icon(R.drawable.ic_arrow_back, getString(R.string.emoji_browse_all)) { setMode(Mode.EMOJI) },
+            LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
+        )
+        val pillShape =
+            ui.shape(ui.surface, Tokens.RADIUS_PILL).apply {
+                setStroke(ui.dp(Tokens.KEY_OUTLINE_WIDTH), ui.accentInk)
+            }
+        val queryView =
+            ui.label("", Tokens.TEXT_BODY, true).apply {
+                maxLines = 1
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_1), 0)
+            }
+        emojiSearchQueryView = queryView
+        val clearButton =
+            ui
+                .icon(R.drawable.ic_close, getString(R.string.emoji_clear_search)) {
+                    query = ""
+                    updateAuxiliary()
+                }.apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    minimumWidth = 0
+                    minimumHeight = 0
+                    val inset = ui.dp((Tokens.TARGET_MIN - Tokens.ICON_SMALL) / 2)
+                    setPadding(
+                        inset,
+                        (ui.dp(Tokens.TOOLBAR_HEIGHT) - ui.dp(Tokens.ICON_SMALL)) / 2,
+                        inset,
+                        (ui.dp(Tokens.TOOLBAR_HEIGHT) - ui.dp(Tokens.ICON_SMALL)) / 2,
+                    )
+                    visibility = View.GONE
+                }
+        emojiSearchClearButton = clearButton
         val field =
             LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                // The touch area is the full strip height; only the pill is inset.
                 background =
                     android.graphics.drawable.InsetDrawable(
-                        ui.shape(ui.surface, Tokens.RADIUS_PILL),
+                        pillShape,
                         0,
-                        ui.dp(Tokens.KEY_GAP / 2),
+                        ui.dp(Tokens.SPACE_1),
                         0,
-                        ui.dp(Tokens.KEY_GAP / 2),
+                        ui.dp(Tokens.SPACE_1),
                     )
                 setPaddingRelative(ui.dp(Tokens.SPACE_3), 0, 0, 0)
+                addView(
+                    ImageView(this@MboardService).apply {
+                        setImageResource(R.drawable.ic_search)
+                        imageTintList = ColorStateList.valueOf(ui.muted)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    LinearLayout.LayoutParams(ui.dp(Tokens.ICON_SMALL), ui.dp(Tokens.ICON_SMALL)),
+                )
+                addView(queryView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+                addView(clearButton, LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT))
             }
-        if (query.isEmpty()) {
-            field.addView(
-                android.widget.ImageView(this).apply {
-                    setImageResource(R.drawable.ic_search)
-                    imageTintList = ColorStateList.valueOf(ui.muted)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-                LinearLayout.LayoutParams(ui.dp(Tokens.ICON_SMALL), ui.dp(Tokens.ICON_SMALL)),
-            )
-        }
+        bar.addView(
+            field,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f),
+        )
+        bar.addView(
+            ui.icon(R.drawable.ic_keyboard, getString(R.string.emoji_back_to_keyboard)) { setMode(Mode.KEYS) },
+            LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
+        )
+        updateEmojiSearchBar()
+        return bar
+    }
+
+    private fun updateEmojiSearchBar() {
+        val label = emojiSearchQueryView ?: return
+        val empty = query.isEmpty()
         val text =
-            if (query.isEmpty()) {
+            if (empty) {
                 android.text.SpannableString(getString(R.string.emoji_search_hint))
             } else {
                 android.text.SpannableString("$query|").apply {
                     setSpan(android.text.style.ForegroundColorSpan(ui.accent), query.length, query.length + 1, 0)
                 }
             }
-        field.addView(
-            ui.label("", Tokens.TEXT_BODY, query.isEmpty()).apply {
-                setText(text)
-                maxLines = 1
-                // The typed end stays visible; the hint reads from its start.
-                ellipsize = if (query.isEmpty()) android.text.TextUtils.TruncateAt.END else android.text.TextUtils.TruncateAt.START
-                contentDescription =
-                    if (query.isEmpty()) {
-                        getString(R.string.emoji_search_empty_a11y)
-                    } else {
-                        getString(R.string.emoji_search_query_a11y, query)
-                    }
-                setPaddingRelative(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_1), 0)
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        if (query.isNotEmpty()) {
-            field.addView(
-                ui
-                    .icon(R.drawable.ic_close, getString(R.string.emoji_clear_search)) {
-                        query = ""
-                        updateAuxiliary()
-                    }.apply {
-                        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                        minimumWidth = 0
-                        minimumHeight = 0
-                        val inset = ui.dp((Tokens.TARGET_MIN - Tokens.ICON_SMALL) / 2)
-                        setPadding(
-                            inset,
-                            (ui.dp(Tokens.PANEL_HEADER) - ui.dp(Tokens.ICON_SMALL)) / 2,
-                            inset,
-                            (ui.dp(Tokens.PANEL_HEADER) - ui.dp(Tokens.ICON_SMALL)) / 2,
-                        )
-                    },
-                LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
-            )
-        }
-        return field
+        label.setTextColor(if (empty) ui.muted else ui.text)
+        label.text = text
+        // The typed end stays visible; the hint reads from its start.
+        label.ellipsize = if (empty) android.text.TextUtils.TruncateAt.END else android.text.TextUtils.TruncateAt.START
+        label.contentDescription =
+            if (empty) {
+                getString(R.string.emoji_search_empty_a11y)
+            } else {
+                getString(R.string.emoji_search_query_a11y, query)
+            }
+        emojiSearchClearButton?.visibility = if (empty) View.GONE else View.VISIBLE
     }
 
     private fun acceptSuggestion(
@@ -1406,6 +1458,45 @@ class MboardService : InputMethodService() {
             keyboardSurface?.refreshEmoji()
         }
         input.forgetSpace()
+    }
+
+    private fun backspaceFromEmojiPanel() {
+        val ic = currentInputConnection ?: return
+        pressDeleted = null
+        input.forgetCorrection()
+        input.forgetPickedSpace()
+        input.forgetSpace()
+        lastShift = 0L
+        predictionTrail.reset()
+        if (fieldPolicy.password) {
+            sendKey(ic, KeyEvent.KEYCODE_DEL)
+            return
+        }
+        val surrounding = ic.getSurroundingText(1, 0, 0)
+        val hasSelection =
+            if (surrounding != null) {
+                surrounding.selectionStart != surrounding.selectionEnd
+            } else {
+                !ic.getSelectedText(0).isNullOrEmpty()
+            }
+        input.finishComposing()
+        if (hasSelection) {
+            ic.commitText("", 1)
+        } else {
+            sendKey(ic, KeyEvent.KEYCODE_DEL)
+        }
+    }
+
+    private fun repeatBackspaceFromEmojiPanel(): Boolean {
+        val ic = currentInputConnection ?: return false
+        pressDeleted = null
+        input.forgetCorrection()
+        input.forgetPickedSpace()
+        input.forgetSpace()
+        lastShift = 0L
+        predictionTrail.reset()
+        input.finishComposing()
+        return repeatEditorDelete(ic, word = false) != DeleteRepeat.STOP
     }
 
     private fun onInternalKey(key: String) {

@@ -1,10 +1,15 @@
 package com.m57.mboard
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,11 +23,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/** Opaque, stable-height browsing panel. Searching uses the keyboard, never an IME-owned EditText. */
+/** Opaque, stable-height browsing panel with category tabs at top and search + backspace at bottom. */
 class EmojiPanel(
     context: Context,
+    onBackToKeys: () -> Unit,
     onSearch: () -> Unit,
     onPick: (String) -> Unit,
+    private val onBackspace: () -> Unit,
+    private val onRepeatBackspace: () -> Boolean,
     private val onHistoryChanged: () -> Unit = {},
 ) : LinearLayout(context) {
     private val ui = BoardUi(context)
@@ -47,6 +55,27 @@ class EmojiPanel(
                 updateClear()
             }
         }
+    private var backspaceHeld = false
+    private var backspaceHandledByTouch = false
+    private var backspaceRepeats = 0
+    private val repeatBackspaceRunnable =
+        object : Runnable {
+            override fun run() {
+                if (!backspaceHeld || !isAttachedToWindow || visibility != View.VISIBLE) {
+                    stopBackspaceRepeat()
+                    return
+                }
+                if (!onRepeatBackspace()) {
+                    stopBackspaceRepeat()
+                    return
+                }
+                backspaceRepeats = (backspaceRepeats + 1).coerceAtMost(DELETE_CHARACTER_REPEATS)
+                val interval =
+                    (DELETE_CHARACTER_INITIAL_MS - (backspaceRepeats - 1) * DELETE_CHARACTER_STEP_MS)
+                        .coerceAtLeast(DELETE_CHARACTER_MIN_MS)
+                postDelayed(this, interval)
+            }
+        }
     var recordingEnabled = true
     var privateMode = false
     var loadFailed = false
@@ -55,8 +84,19 @@ class EmojiPanel(
             updateItems()
             onHistoryChanged()
         }
+    private val backToKeysButton =
+        ui.icon(R.drawable.ic_keyboard, context.getString(R.string.emoji_back_to_keyboard)) { onBackToKeys() }
     private val searchButton =
         ui.icon(R.drawable.ic_search, context.getString(R.string.emoji_search_hint)) { onSearch() }
+    private val statusLabel =
+        ui.label(context.getString(R.string.toolbar_emoji), Tokens.TEXT_BODY, true).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isAccessibilityHeading = true
+            setPaddingRelative(ui.dp(Tokens.SPACE_2), 0, ui.dp(Tokens.SPACE_2), 0)
+        }
     private val clear =
         ui.icon(R.drawable.ic_delete_sweep, context.getString(R.string.emoji_clear_recent_a11y)) {
             if (confirmingClear) {
@@ -69,17 +109,14 @@ class EmojiPanel(
                 confirmingClear = true
                 updateClear()
                 removeCallbacks(unarmRunnable)
-                postDelayed(unarmRunnable, 3000L)
+                postDelayed(unarmRunnable, CLEAR_ARM_TIMEOUT_MS)
             }
         }
-    private val header = ui.panelHeader(context.getString(R.string.toolbar_emoji))
+    private val backspaceButton = createBackspaceButton()
 
     init {
         orientation = VERTICAL
         setBackgroundColor(ui.background)
-
-        header.setActions(listOf(searchButton, clear))
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, ui.dp(Tokens.PANEL_HEADER)))
 
         val tabScroll =
             HorizontalScrollView(context).apply {
@@ -96,7 +133,90 @@ class EmojiPanel(
         grid.adapter = adapter
         addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bottomBar =
+            LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(ui.dp(Tokens.SPACE_1), 0, ui.dp(Tokens.SPACE_1), 0)
+                addView(backToKeysButton, LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TARGET_MIN)))
+                addView(searchButton, LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TARGET_MIN)))
+                addView(statusLabel, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+                addView(clear, LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TARGET_MIN)))
+                addView(
+                    backspaceButton,
+                    LayoutParams(ui.dp(Tokens.TARGET_MIN + Tokens.SPACE_2), ui.dp(Tokens.TARGET_MIN)),
+                )
+            }
+        addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, ui.dp(Tokens.TARGET_MIN)))
         refresh()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createBackspaceButton(): ImageButton {
+        val label = context.getString(R.string.key_backspace)
+        val inset = ui.dp(Tokens.SPACE_1)
+        return ui
+            .icon(R.drawable.ic_backspace, label) {
+                if (!backspaceHandledByTouch) onBackspace()
+            }.apply {
+                background = InsetDrawable(ui.keyChip(ui.functionSurface), inset, inset, inset, inset)
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            stopBackspaceRepeat()
+                            backspaceHeld = true
+                            backspaceHandledByTouch = true
+                            backspaceRepeats = 0
+                            view.isPressed = true
+                            onBackspace()
+                            postDelayed(repeatBackspaceRunnable, DELETE_HOLD_DELAY_MS)
+                            true
+                        }
+
+                        MotionEvent.ACTION_MOVE -> {
+                            if (backspaceHeld && (event.x < 0f || event.x > view.width || event.y < 0f || event.y > view.height)) {
+                                stopBackspaceRepeat()
+                                view.isPressed = false
+                            }
+                            true
+                        }
+
+                        MotionEvent.ACTION_UP -> {
+                            val inside =
+                                backspaceHeld && event.x >= 0f && event.x <= view.width && event.y >= 0f && event.y <= view.height
+                            stopBackspaceRepeat()
+                            view.isPressed = false
+                            if (inside) view.performClick()
+                            backspaceHandledByTouch = false
+                            true
+                        }
+
+                        MotionEvent.ACTION_CANCEL -> {
+                            stopBackspaceRepeat()
+                            view.isPressed = false
+                            backspaceHandledByTouch = false
+                            true
+                        }
+
+                        else -> {
+                            false
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun stopBackspaceRepeat() {
+        backspaceHeld = false
+        backspaceRepeats = 0
+        removeCallbacks(repeatBackspaceRunnable)
+    }
+
+    fun cancelInteractions() {
+        stopBackspaceRepeat()
+        backspaceButton.isPressed = false
+        backspaceHandledByTouch = false
     }
 
     fun refresh() {
@@ -117,17 +237,16 @@ class EmojiPanel(
         val hasRecent = !privateMode && history.recent().isNotEmpty()
         clear.visibility = if (onRecent) View.VISIBLE else View.GONE
         ui.setEnabledLook(clear, hasRecent)
-        clear.background = ui.ripple(if (confirmingClear) ui.accent else android.graphics.Color.TRANSPARENT)
+        clear.background = ui.ripple(if (confirmingClear) ui.accent else Color.TRANSPARENT)
         clear.imageTintList = ColorStateList.valueOf(if (confirmingClear) ui.onAccent else ui.text)
         clear.tooltipText =
             context.getString(if (confirmingClear) R.string.emoji_confirm_clear_recent else R.string.emoji_clear_recent_tooltip)
         clear.contentDescription =
             context.getString(if (confirmingClear) R.string.emoji_confirm_clear_recent_a11y else R.string.emoji_clear_recent_a11y)
-        header.title.text =
+        statusLabel.text =
             when {
                 confirmingClear -> context.getString(R.string.emoji_confirm_clear_recent)
-                active == "All" -> context.getString(R.string.toolbar_emoji)
-                else -> context.getString(R.string.emoji_header_category, categoryLabel(active))
+                else -> categoryLabel(active)
             }
     }
 
@@ -161,7 +280,7 @@ class EmojiPanel(
             val selected = active == name
             button.isSelected = selected
             button.imageTintList = ColorStateList.valueOf(if (selected) ui.onAccent else ui.text)
-            button.background = ui.ripple(if (selected) ui.accent else android.graphics.Color.TRANSPARENT)
+            button.background = ui.ripple(if (selected) ui.accent else Color.TRANSPARENT)
         }
     }
 
@@ -173,7 +292,7 @@ class EmojiPanel(
     ) = ui.icon(res, name, action).apply {
         isSelected = selected
         imageTintList = ColorStateList.valueOf(if (selected) ui.onAccent else ui.text)
-        background = ui.ripple(if (selected) ui.accent else android.graphics.Color.TRANSPARENT)
+        background = ui.ripple(if (selected) ui.accent else Color.TRANSPARENT)
     }
 
     private fun categoryLabel(name: String) =
@@ -234,9 +353,27 @@ class EmojiPanel(
         adapter.setItems(values, recentMode = active == "Recent")
     }
 
+    override fun onVisibilityChanged(
+        changedView: View,
+        visibility: Int,
+    ) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != View.VISIBLE) cancelInteractions()
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelInteractions()
         removeCallbacks(unarmRunnable)
+    }
+
+    private companion object {
+        const val CLEAR_ARM_TIMEOUT_MS = 3_000L
+        const val DELETE_HOLD_DELAY_MS = 275L
+        const val DELETE_CHARACTER_REPEATS = 5
+        const val DELETE_CHARACTER_INITIAL_MS = 80L
+        const val DELETE_CHARACTER_STEP_MS = 8L
+        const val DELETE_CHARACTER_MIN_MS = 55L
     }
 }
 
