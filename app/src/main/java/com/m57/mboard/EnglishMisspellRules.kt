@@ -17,7 +17,7 @@ class EnglishMisspellRules private constructor(
     )
 
     /**
-     * Generate rewrite candidates within word length bounds 5..32, applying at most two
+     * Generate rewrite candidates within word length bounds 4..32, applying at most two
      * finite substring rewrites. Returns candidates mapped to cumulative rewrite cost
      * (lower is better). Original word is discarded; deduplicated by minimum cost.
      */

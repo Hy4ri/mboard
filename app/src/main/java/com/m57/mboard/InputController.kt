@@ -107,8 +107,6 @@ class InputController(
     var composingBroken = false
         private set
 
-    val isComposing: Boolean get() = composingWord.isNotEmpty()
-
     private val useComposing: Boolean get() = host.composingEnabled && !composingBroken
 
     fun context(): StripPlanner.CaretContext = planner.context(readText())

@@ -762,23 +762,6 @@ class WordSuggestions(
         return split.score >= correctionScore - margin
     }
 
-    /**
-     * Suggest-only: the typed word read as two words with the space missed ("fixit", "fixxit" → "fix it").
-     * Both halves must be real, frequent words and the pair an observed sequence in the next-word table.
-     */
-    fun splitSuggestion(
-        word: String,
-        language: Language,
-        context: List<String>,
-        dialectOn: Boolean,
-    ): Split? {
-        if (closed) return null
-        val model = model(language) ?: return null
-        val dialect = dialectOn && language.dialect != null
-        val scorer = Scorer(model, context, language, dialect, emptyMap(), emptyMap())
-        return splitSuggestionFrom(word, language, context, dialect, model, scorer)
-    }
-
     private fun splitSuggestionFrom(
         word: String,
         language: Language,

@@ -1,6 +1,7 @@
 package com.m57.mboard
 
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * The single source of design values: colors, type, spacing, radii, sizes, motion.
@@ -156,7 +157,7 @@ object Tokens {
     ): Int {
         val k = t.coerceIn(0f, 1f)
 
-        fun channel(shift: Int) = (((from shr shift) and 0xFF) + (((to shr shift) and 0xFF) - ((from shr shift) and 0xFF)) * k).toInt()
+        fun channel(shift: Int) = (((from shr shift) and 0xFF) + (((to shr shift) and 0xFF) - ((from shr shift) and 0xFF)) * k).roundToInt()
         return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
     }
 

@@ -546,6 +546,7 @@ internal class NeuralReranker private constructor(
             require(dim in 1..512 && hidden in 1..1024)
             require(layers == 1)
             require(vocabOffset >= ALIGN && vocabLength >= 0)
+            require(vocabOffset.toLong() + vocabLength <= b.capacity()) { "Truncated reranker vocabulary" }
             require(weightsOffset >= vocabOffset && weightsLength >= 0)
             require(weightsOffset.toLong() + weightsLength <= b.capacity()) { "Truncated reranker weights" }
 
@@ -575,6 +576,7 @@ internal class NeuralReranker private constructor(
                 cursor += length
                 index++
             }
+            require(index == vocabSize) { "Truncated reranker vocabulary" }
             val vocabulary = VocabIndex(b, offsets, lengths, bucketHeads, bucketMask, next)
 
             val rows = vocabSize + subwords

@@ -173,13 +173,6 @@ class BoardUi(
         setOnClickListener { action() }
     }
 
-    fun heading(value: String) =
-        label(value, HEADING_SP).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(Tokens.SPACE_5), 0, dp(Tokens.SPACE_3))
-        }
-
     /** Disabled look for any control: same glyph or text at [Tokens.DISABLED_ALPHA]; never hidden. */
     fun setEnabledLook(
         view: android.view.View,
@@ -231,6 +224,5 @@ class BoardUi(
 
     private companion object {
         const val LABEL_DEFAULT_SP = 15f
-        const val HEADING_SP = 19f
     }
 }
