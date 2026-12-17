@@ -33,6 +33,8 @@ class LearnedWordsPage(
     private val storeExecutor: ExecutorService,
     initialLanguage: Language,
     private val onLanguageSelected: (Language) -> Unit,
+    private val initialQuery: String = "",
+    private val onQueryChanged: (String) -> Unit = {},
     private val dialogContext: () -> Context,
     private val showDialog: (AlertDialog, Boolean) -> Unit,
     private val confirm: (String, String, () -> Unit) -> Unit,
@@ -44,7 +46,7 @@ class LearnedWordsPage(
     private val tabButtons = HashMap<Language, Button>()
     private var allEntries: List<UserWords.Entry> = emptyList()
     private var filteredEntries: List<UserWords.Entry> = emptyList()
-    private var query = ""
+    private var query = initialQuery.trim()
     private var loading = true
     private var loadToken = 0
 
@@ -108,6 +110,10 @@ class LearnedWordsPage(
                 filters = arrayOf(InputFilter.LengthFilter(64))
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 isSaveEnabled = false
+                if (initialQuery.isNotEmpty()) {
+                    setText(initialQuery)
+                    setSelection(length())
+                }
                 addTextChangedListener(
                     object : TextWatcher {
                         override fun beforeTextChanged(
@@ -125,7 +131,9 @@ class LearnedWordsPage(
                         ) = Unit
 
                         override fun afterTextChanged(s: Editable?) {
-                            query = s?.toString()?.trim().orEmpty()
+                            val raw = s?.toString().orEmpty()
+                            onQueryChanged(raw)
+                            query = raw.trim()
                             applyFilter()
                         }
                     },
@@ -256,11 +264,13 @@ class LearnedWordsPage(
                 activity.runOnUiThread {
                     if (!isAlive()) return@runOnUiThread
                     if (removed) {
-                        allEntries = allEntries.filterNot { it.word == entry.word }
                         val currentCount = tabCounts[lang]
                         if (currentCount != null) tabCounts[lang] = (currentCount - 1).coerceAtLeast(0)
                         updateTabs()
-                        applyFilter()
+                        if (lang == selectedLanguage) {
+                            allEntries = allEntries.filterNot { it.word == entry.word }
+                            applyFilter()
+                        }
                     }
                 }
             }

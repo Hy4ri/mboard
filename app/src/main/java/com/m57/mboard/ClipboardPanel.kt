@@ -821,7 +821,14 @@ class ClipboardPanel(
                         .filter { it.isNotEmpty() }
                         .joinToString("\n")
                 }.ifEmpty { text.trim() }
-            return if (normalized.length > maxChars) normalized.take(maxChars).trimEnd() + "…" else normalized
+            if (normalized.length <= maxChars) return normalized
+            val end =
+                if (maxChars > 0 && Character.isHighSurrogate(normalized[maxChars - 1])) {
+                    maxChars - 1
+                } else {
+                    maxChars
+                }
+            return normalized.substring(0, end).trimEnd() + "…"
         }
     }
 }

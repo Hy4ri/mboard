@@ -1143,8 +1143,10 @@ class MboardService : InputMethodService() {
             val visible = keyStripVisible()
             val targetVisibility = if (visible) View.VISIBLE else View.GONE
             if (bar.visibility != targetVisibility) bar.visibility = targetVisibility
-            if (!visible && TrackpadService.connected?.isShowing == true) {
-                if (bar.childCount > 0) bar.removeAllViews()
+            if (!visible) {
+                if (TrackpadService.connected?.isShowing == true && bar.childCount > 0) bar.removeAllViews()
+                planRequestId++
+                lastPlannedSnapshot = null
                 return
             }
             val targetHeight = ui.dp(Tokens.STRIP_HEIGHT)

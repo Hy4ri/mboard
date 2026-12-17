@@ -51,6 +51,7 @@ class SetupActivity : Activity() {
     private var page = Page.HOME
     private var scroller: View? = null
     private var learnedWordsLanguage: Language = Languages.ENGLISH
+    private var learnedWordsQuery = ""
     private var status: TextView? = null
     private var setupActions: LinearLayout? = null
     private var sandbox: EditText? = null
@@ -91,6 +92,7 @@ class SetupActivity : Activity() {
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         learnedWordsLanguage =
             Languages.ALL.firstOrNull { it.code == savedInstanceState?.getString("learned_words_lang") } ?: Languages.ENGLISH
+        learnedWordsQuery = savedInstanceState?.getString("learned_words_query").orEmpty()
         savedInstanceState
             ?.getStringArrayList("navigation")
             ?.mapNotNull { name ->
@@ -127,6 +129,7 @@ class SetupActivity : Activity() {
         outState.putInt("field_type", fieldType)
         outState.putString("page", page.name)
         outState.putString("learned_words_lang", learnedWordsLanguage.code)
+        outState.putString("learned_words_query", learnedWordsQuery)
         outState.putStringArrayList("navigation", ArrayList(navigation.map { it.name }))
         super.onSaveInstanceState(outState)
     }
@@ -825,6 +828,8 @@ class SetupActivity : Activity() {
             storeExecutor = storeExecutor,
             initialLanguage = learnedWordsLanguage,
             onLanguageSelected = { learnedWordsLanguage = it },
+            initialQuery = learnedWordsQuery,
+            onQueryChanged = { learnedWordsQuery = it },
             dialogContext = ::dialogContext,
             showDialog = ::showDialog,
             confirm = ::confirm,

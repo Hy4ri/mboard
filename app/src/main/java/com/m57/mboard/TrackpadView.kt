@@ -105,6 +105,7 @@ internal class TrackpadView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (gesture == Gesture.POINTER) cancelMove()
                 gesture = Gesture.MULTI
                 if (event.pointerCount == 2) {
                     lastX = (event.getX(0) + event.getX(1)) / 2
@@ -147,7 +148,12 @@ internal class TrackpadView(
 
                     Gesture.POINTER -> {
                         movePointer(event)
-                        if (moved) endMove() else post { performClick() }
+                        if (moved) {
+                            endMove()
+                        } else {
+                            cancelMove()
+                            post { performClick() }
+                        }
                     }
                 }
             }

@@ -12,13 +12,13 @@ fun Language.localizedName(context: Context): String =
 
 fun Dialect.localizedTitle(context: Context): String =
     when (settingKey) {
-        "jordanian" -> context.getString(R.string.dialect_jordanian_title)
+        "jordanian_arabic" -> context.getString(R.string.dialect_jordanian_title)
         else -> title
     }
 
 fun Dialect.localizedSummary(context: Context): String =
     when (settingKey) {
-        "jordanian" -> context.getString(R.string.dialect_jordanian_summary)
+        "jordanian_arabic" -> context.getString(R.string.dialect_jordanian_summary)
         else -> summary
     }
 

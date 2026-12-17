@@ -130,7 +130,6 @@ class KeyboardView(
             if (touchReady) access.resetLayout()
             invalidate()
         }
-    val backgroundColor get() = ui.background
 
     /** Requested body pixels for the current window; independent of the previous orientation's layout. */
     val keysHeight: Int get() = desiredKeysHeight
