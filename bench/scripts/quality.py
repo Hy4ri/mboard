@@ -298,7 +298,7 @@ def replay(args):
 
 def rows(path):
     with Path(path).open(newline="") as stream:
-        return list(csv.DictReader(stream, delimiter="\t"))
+        return list(csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
 def target(row):

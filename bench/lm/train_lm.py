@@ -208,7 +208,7 @@ def main():
     for lang in langs:
         cfile = corpora_dir / f"{lang}_train.txt"
         if lang in ("en", "ar"):
-            corpora[lang] = prepare_opus_corpus(lang, cfile, exclude_set, 16_000_000, args.max_sentences + 5000)
+            corpora[lang] = prepare_opus_corpus(lang, cfile, exclude_set, 28_000_000, args.max_sentences + 5000)
         else:
             corpora[lang] = prepare_jo_corpus(cfile, exclude_set)
         print(f"[corpus] {lang}: {corpora[lang]['bytes'] // 1024} KB (sha256={corpora[lang]['sha256'][:12]})", file=sys.stderr)
