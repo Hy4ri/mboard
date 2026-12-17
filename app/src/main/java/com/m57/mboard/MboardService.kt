@@ -832,10 +832,6 @@ class MboardService : InputMethodService() {
 
     private fun prefixContext(): StripPlanner.CaretContext = input.context()
 
-    private fun touchEvidenceAllowed(): Boolean =
-        !fieldPolicy.password && !fieldPolicy.numeric &&
-            keyboard?.layout == language.layout && mode == Mode.KEYS
-
     private fun stripPolicy(): StripPlanner.StripPolicy =
         StripPlanner.StripPolicy(
             language = language,
