@@ -72,6 +72,8 @@
     <string name="color_theme_default">Theme default</string>
     <string name="color_reset_title">Reset custom colors</string>
     <string name="color_reset_summary">Go back to the theme and accent above</string>
+    <string name="color_reset_confirm_title">Reset custom colors?</string>
+    <string name="color_reset_confirm_body">Clear all custom color overrides and return to the theme and accent presets.</string>
     <string name="custom_colors_note">Custom colors override the theme and accent. Text on accent keys adjusts for contrast.</string>
     <string name="color_ref_text">text</string>
     <string name="color_ref_keys">letter keys</string>
@@ -114,6 +116,7 @@
     <string name="section_input_assistance">INPUT ASSISTANCE</string>
     <string name="typing_suggestions_title">Word suggestions</string>
     <string name="typing_suggestions_summary">%1$s · tap to complete</string>
+    <string name="typing_requires_suggestions">Requires Word suggestions</string>
     <string name="typing_autocorrect_title">Auto-correction</string>
     <string name="typing_autocorrect_summary">Fix misspellings on space · backspace undoes</string>
     <string name="typing_learn_title">Learn my words</string>
@@ -157,12 +160,19 @@
     <string name="privacy_delete_words_confirm_body">Erase local words, pairs and remembered correction rejections. Keep the bundled dictionaries.</string>
     <string name="toast_learned_words_deleted">Learned words deleted</string>
     <string name="privacy_delete_clips_title">Delete clipboard history</string>
-    <string name="privacy_delete_clips_summary">Includes pinned clips · asks for confirmation</string>
+    <string name="privacy_requires_clipboard_history">Turn on Save clipboard history to change</string>
+    <plurals name="privacy_delete_clips_count">
+        <item quantity="one">%d saved clip (includes pinned) · asks for confirmation</item>
+        <item quantity="other">%d saved clips (includes pinned) · asks for confirmation</item>
+    </plurals>
     <string name="privacy_delete_clips_confirm_title">Delete clipboard history?</string>
     <string name="privacy_delete_clips_confirm_body">Pinned clips are included. Your system clipboard is unchanged.</string>
     <string name="toast_clips_deleted">Clipboard history deleted</string>
     <string name="privacy_delete_emoji_title">Delete emoji history</string>
-    <string name="privacy_delete_emoji_summary">Recent, favorites and pinned emoji · asks for confirmation</string>
+    <plurals name="privacy_delete_emoji_count">
+        <item quantity="one">%d saved emoji (recent, favorites and pinned) · asks for confirmation</item>
+        <item quantity="other">%d saved emoji (recent, favorites and pinned) · asks for confirmation</item>
+    </plurals>
     <string name="privacy_delete_emoji_confirm_title">Delete emoji history?</string>
     <string name="privacy_delete_emoji_confirm_body">Erase recent, favorite and pinned emoji on this device.</string>
     <string name="toast_emoji_deleted">Emoji history deleted</string>
@@ -304,6 +314,10 @@ Percent: 50%% means 0.5.</string>
     <string name="emoji_pin_added">Pinned to side panel</string>
     <string name="emoji_pin_removed">Unpinned from side panel</string>
     <string name="emoji_pin_limit">Maximum %1$d pinned emoji</string>
+    <string name="emoji_action_pin">Hold to pin</string>
+    <string name="emoji_action_unpin">Hold to unpin</string>
+    <string name="emoji_action_favorite">Hold to favorite</string>
+    <string name="emoji_action_unfavorite">Hold to unfavorite</string>
     <string name="emoji_browse_all">Browse all emoji</string>
     <string name="emoji_search_hint">Search emoji</string>
     <string name="emoji_search_empty_a11y">Emoji search, empty</string>

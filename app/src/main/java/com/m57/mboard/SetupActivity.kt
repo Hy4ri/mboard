@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -158,17 +159,19 @@ class SetupActivity : Activity() {
         page = next
         render(captureState = false)
         // A short slide-and-fade tells forward from back without slowing navigation down.
-        val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val delta = ui.dp(if (forward != rtl) Tokens.SPACE_5 else -Tokens.SPACE_5).toFloat()
-        scroller?.apply {
-            alpha = 0f
-            translationX = delta
-            animate()
-                .alpha(1f)
-                .translationX(0f)
-                .setDuration(Tokens.MOTION_BASE)
-                .setInterpolator(android.view.animation.DecelerateInterpolator())
-                .start()
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val delta = ui.dp(if (forward != rtl) Tokens.SPACE_5 else -Tokens.SPACE_5).toFloat()
+            scroller?.apply {
+                alpha = 0f
+                translationX = delta
+                animate()
+                    .alpha(1f)
+                    .translationX(0f)
+                    .setDuration(Tokens.MOTION_BASE)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .start()
+            }
         }
     }
 
@@ -394,8 +397,13 @@ class SetupActivity : Activity() {
                     getString(R.string.color_reset_summary),
                     destructive = true,
                 ) {
-                    BoardSettings.COLOR_ROLES.forEach { settings.setCustomColor(it, null) }
-                    render()
+                    confirm(
+                        getString(R.string.color_reset_confirm_title),
+                        getString(R.string.color_reset_confirm_body),
+                    ) {
+                        BoardSettings.COLOR_ROLES.forEach { settings.setCustomColor(it, null) }
+                        render()
+                    }
                 },
             )
         }
@@ -516,25 +524,29 @@ class SetupActivity : Activity() {
         )
         column.addView(components.section(getString(R.string.section_input_assistance)))
         val langNames = joinLanguageLabels(this, Languages.ALL.map { it.localizedName(this) })
+        val suggestionsOn = settings.suggestions
+        val requiresSuggestions = getString(R.string.typing_requires_suggestions)
         components.add(
             column,
             components.toggle(
                 getString(R.string.typing_suggestions_title),
                 getString(R.string.typing_suggestions_summary, langNames),
-                settings.suggestions,
+                suggestionsOn,
             ) {
                 settings.suggestions = it
+                render()
             },
         )
         components.add(
             column,
-            components.toggle(
-                getString(R.string.typing_autocorrect_title),
-                getString(R.string.typing_autocorrect_summary),
-                settings.autoCorrect,
-            ) {
-                settings.autoCorrect = it
-            },
+            components
+                .toggle(
+                    getString(R.string.typing_autocorrect_title),
+                    if (suggestionsOn) getString(R.string.typing_autocorrect_summary) else requiresSuggestions,
+                    settings.autoCorrect,
+                ) {
+                    settings.autoCorrect = it
+                }.also { ui.setEnabledLook(it, suggestionsOn) },
         )
         components.add(
             column,
@@ -549,30 +561,37 @@ class SetupActivity : Activity() {
         Languages.ALL.mapNotNull { it.dialect }.forEach { dialect ->
             components.add(
                 column,
-                components.toggle(dialect.localizedTitle(this), dialect.localizedSummary(this), settings.dialectEnabled(dialect)) {
-                    settings.setDialectEnabled(dialect, it)
-                },
+                components
+                    .toggle(
+                        dialect.localizedTitle(this),
+                        if (suggestionsOn) dialect.localizedSummary(this) else requiresSuggestions,
+                        settings.dialectEnabled(dialect),
+                    ) {
+                        settings.setDialectEnabled(dialect, it)
+                    }.also { ui.setEnabledLook(it, suggestionsOn) },
             )
         }
         components.add(
             column,
-            components.toggle(
-                getString(R.string.typing_emoji_title),
-                getString(R.string.typing_emoji_summary),
-                settings.emojiSuggestions,
-            ) {
-                settings.emojiSuggestions = it
-            },
+            components
+                .toggle(
+                    getString(R.string.typing_emoji_title),
+                    if (suggestionsOn) getString(R.string.typing_emoji_summary) else requiresSuggestions,
+                    settings.emojiSuggestions,
+                ) {
+                    settings.emojiSuggestions = it
+                }.also { ui.setEnabledLook(it, suggestionsOn) },
         )
         components.add(
             column,
-            components.toggle(
-                getString(R.string.typing_arabizi_title),
-                getString(R.string.typing_arabizi_summary),
-                settings.arabiziSuggestions,
-            ) {
-                settings.arabiziSuggestions = it
-            },
+            components
+                .toggle(
+                    getString(R.string.typing_arabizi_title),
+                    if (suggestionsOn) getString(R.string.typing_arabizi_summary) else requiresSuggestions,
+                    settings.arabiziSuggestions,
+                ) {
+                    settings.arabiziSuggestions = it
+                }.also { ui.setEnabledLook(it, suggestionsOn) },
         )
         components.add(
             column,
@@ -619,6 +638,8 @@ class SetupActivity : Activity() {
 
     private fun privacy(column: LinearLayout) {
         val clips = ClipStore(this)
+        val emojiHistory = EmojiHistory(this)
+        val clipSavingOn = settings.clipboardHistory
         components.add(column, components.note(getString(R.string.privacy_note)))
         column.addView(components.section(getString(R.string.section_clipboard_history)))
         components.add(
@@ -626,17 +647,23 @@ class SetupActivity : Activity() {
             components.toggle(
                 getString(R.string.privacy_save_clips_title),
                 getString(R.string.privacy_save_clips_summary),
-                settings.clipboardHistory,
+                clipSavingOn,
             ) {
                 settings.clipboardHistory = it
+                render()
             },
         )
         choice(
             column,
             getString(R.string.privacy_retention_title),
-            getString(ClipStore.RETENTION_OPTIONS.firstOrNull { it.second == clips.retentionMs }?.first ?: R.string.retention_1h),
+            if (clipSavingOn) {
+                getString(ClipStore.RETENTION_OPTIONS.firstOrNull { it.second == clips.retentionMs }?.first ?: R.string.retention_1h)
+            } else {
+                getString(R.string.privacy_requires_clipboard_history)
+            },
             ClipStore.RETENTION_OPTIONS.map { getString(it.first) },
             ClipStore.RETENTION_OPTIONS.indexOfFirst { it.second == clips.retentionMs },
+            enabled = clipSavingOn,
         ) {
             clips.retentionMs = ClipStore.RETENTION_OPTIONS[it].second
             render()
@@ -654,53 +681,60 @@ class SetupActivity : Activity() {
         val learnedCount = UserWords(this).size()
         components.add(
             column,
-            components.row(
-                getString(R.string.privacy_delete_words_title),
-                resources.getQuantityString(R.plurals.privacy_delete_words_summary, learnedCount, learnedCount),
-                destructive = true,
-            ) {
-                confirm(
-                    getString(R.string.privacy_delete_words_confirm_title),
-                    getString(R.string.privacy_delete_words_confirm_body),
+            components
+                .row(
+                    getString(R.string.privacy_delete_words_title),
+                    resources.getQuantityString(R.plurals.privacy_delete_words_summary, learnedCount, learnedCount),
+                    destructive = true,
                 ) {
-                    UserWords(this).clear()
-                    settings.markLearnedReset()
-                    toast(R.string.toast_learned_words_deleted)
-                    render()
-                }
-            },
+                    confirm(
+                        getString(R.string.privacy_delete_words_confirm_title),
+                        getString(R.string.privacy_delete_words_confirm_body),
+                    ) {
+                        UserWords(this).clear()
+                        settings.markLearnedReset()
+                        toast(R.string.toast_learned_words_deleted)
+                        render()
+                    }
+                }.also { ui.setEnabledLook(it, learnedCount > 0) },
         )
+        val clipCount = clips.all().size
         components.add(
             column,
-            components.row(
-                getString(R.string.privacy_delete_clips_title),
-                getString(R.string.privacy_delete_clips_summary),
-                destructive = true,
-            ) {
-                confirm(
-                    getString(R.string.privacy_delete_clips_confirm_title),
-                    getString(R.string.privacy_delete_clips_confirm_body),
+            components
+                .row(
+                    getString(R.string.privacy_delete_clips_title),
+                    resources.getQuantityString(R.plurals.privacy_delete_clips_count, clipCount, clipCount),
+                    destructive = true,
                 ) {
-                    clips.clearAll()
-                    toast(R.string.toast_clips_deleted)
-                }
-            },
+                    confirm(
+                        getString(R.string.privacy_delete_clips_confirm_title),
+                        getString(R.string.privacy_delete_clips_confirm_body),
+                    ) {
+                        clips.clearAll()
+                        toast(R.string.toast_clips_deleted)
+                        render()
+                    }
+                }.also { ui.setEnabledLook(it, clipCount > 0) },
         )
+        val emojiCount = (emojiHistory.recent() + emojiHistory.favorites() + emojiHistory.pinned()).toSet().size
         components.add(
             column,
-            components.row(
-                getString(R.string.privacy_delete_emoji_title),
-                getString(R.string.privacy_delete_emoji_summary),
-                destructive = true,
-            ) {
-                confirm(
-                    getString(R.string.privacy_delete_emoji_confirm_title),
-                    getString(R.string.privacy_delete_emoji_confirm_body),
+            components
+                .row(
+                    getString(R.string.privacy_delete_emoji_title),
+                    resources.getQuantityString(R.plurals.privacy_delete_emoji_count, emojiCount, emojiCount),
+                    destructive = true,
                 ) {
-                    EmojiHistory(this).clearAll()
-                    toast(R.string.toast_emoji_deleted)
-                }
-            },
+                    confirm(
+                        getString(R.string.privacy_delete_emoji_confirm_title),
+                        getString(R.string.privacy_delete_emoji_confirm_body),
+                    ) {
+                        emojiHistory.clearAll()
+                        toast(R.string.toast_emoji_deleted)
+                        render()
+                    }
+                }.also { ui.setEnabledLook(it, emojiCount > 0) },
         )
     }
 
@@ -968,10 +1002,10 @@ class SetupActivity : Activity() {
         selected: Int,
         swatch: Int? = null,
         swatches: List<Int>? = null,
+        enabled: Boolean = true,
         select: (Int) -> Unit,
     ) {
-        components.add(
-            column,
+        val row =
             components.row(title, value, swatch) {
                 val generation = renderGeneration
                 val adapter =
@@ -991,8 +1025,9 @@ class SetupActivity : Activity() {
                     }.setNegativeButton(R.string.action_cancel, null)
                     .create()
                     .let(::showDialog)
-            },
-        )
+            }
+        ui.setEnabledLook(row, enabled)
+        components.add(column, row)
     }
 
     private fun themeColor(role: String) =
@@ -1212,7 +1247,7 @@ class SetupActivity : Activity() {
             dialog.window?.setBackgroundDrawable(ui.shape(ui.raised, Tokens.RADIUS_SHEET))
             // Real buttons, not bare text: the confirming action is filled, the others are tonal, all at touch-target height.
             val fill = if (destructive) ui.danger else ui.accent
-            val ink = if (Color.luminance(fill) > .5f) Color.BLACK else Color.WHITE
+            val ink = Tokens.bestOn(fill)
             styleDialogButton(dialog.getButton(AlertDialog.BUTTON_POSITIVE), fill, if (destructive) ink else ui.onAccent)
             styleDialogButton(dialog.getButton(AlertDialog.BUTTON_NEGATIVE), ui.surface, ui.text)
             styleDialogButton(dialog.getButton(AlertDialog.BUTTON_NEUTRAL), ui.surface, ui.text)
@@ -1410,4 +1445,11 @@ private class ChoiceRow(
     override fun isChecked() = radio.isChecked
 
     override fun toggle() = radio.toggle()
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.RadioButton::class.java.name
+        info.isCheckable = true
+        info.isChecked = isChecked
+    }
 }

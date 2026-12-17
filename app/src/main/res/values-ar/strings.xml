@@ -68,6 +68,8 @@
     <string name="color_theme_default">افتراضي السمة</string>
     <string name="color_reset_title">إعادة ضبط الألوان المخصّصة</string>
     <string name="color_reset_summary">العودة إلى السمة واللون المميّز أعلاه</string>
+    <string name="color_reset_confirm_title">إعادة ضبط الألوان المخصّصة؟</string>
+    <string name="color_reset_confirm_body">مسح كل الألوان المخصّصة والعودة إلى السمة واللون المميّز المحددين أعلاه.</string>
     <string name="custom_colors_note">تتجاوز الألوان المخصّصة السمة واللون المميّز. يتكيّف لون النص على المفاتيح المميّزة تلقائياً للحفاظ على التباين.</string>
     <string name="color_ref_text">النص</string>
     <string name="color_ref_keys">مفاتيح الأحرف</string>
@@ -110,6 +112,7 @@
     <string name="section_input_assistance">مساعدة الكتابة</string>
     <string name="typing_suggestions_title">اقتراحات الكلمات</string>
     <string name="typing_suggestions_summary">%1$s · اضغط للإكمال</string>
+    <string name="typing_requires_suggestions">يتطلّب تفعيل اقتراحات الكلمات</string>
     <string name="typing_autocorrect_title">التصحيح التلقائي</string>
     <string name="typing_autocorrect_summary">تصحيح الأخطاء الإملائية عند المسافة · الحذف يتراجع</string>
     <string name="typing_learn_title">تعلُّم كلماتي</string>
@@ -157,12 +160,27 @@
     <string name="privacy_delete_words_confirm_body">سيتم مسح الكلمات المحلية وثنائيات السياق والتصحيحات المرفوضة، مع الإبقاء على القواميس المدمجة.</string>
     <string name="toast_learned_words_deleted">حُذفت الكلمات المتعلَّمة</string>
     <string name="privacy_delete_clips_title">حذف سجل الحافظة</string>
-    <string name="privacy_delete_clips_summary">يشمل النصوص المثبَّتة · يطلب التأكيد</string>
+    <string name="privacy_requires_clipboard_history">فعّل حفظ سجل الحافظة لتغيير المدة</string>
+    <plurals name="privacy_delete_clips_count">
+        <item quantity="zero">لا توجد نصوص محفوظة في الحافظة</item>
+        <item quantity="one">نص واحد محفوظ (يشمل المثبَّت) · يطلب التأكيد</item>
+        <item quantity="two">نصّان محفوظان (يشمل المثبَّت) · يطلب التأكيد</item>
+        <item quantity="few">%d نصوص محفوظة (يشمل المثبَّت) · يطلب التأكيد</item>
+        <item quantity="many">%d نصاً محفوظاً (يشمل المثبَّت) · يطلب التأكيد</item>
+        <item quantity="other">%d نص محفوظ (يشمل المثبَّت) · يطلب التأكيد</item>
+    </plurals>
     <string name="privacy_delete_clips_confirm_title">حذف سجل الحافظة؟</string>
     <string name="privacy_delete_clips_confirm_body">يشمل ذلك النصوص المثبَّتة. لن تتأثر حافظة النظام الحالية.</string>
     <string name="toast_clips_deleted">حُذف سجل الحافظة</string>
     <string name="privacy_delete_emoji_title">حذف سجل الرموز التعبيرية</string>
-    <string name="privacy_delete_emoji_summary">الأخيرة والمفضلة والمثبَّتة · يطلب التأكيد</string>
+    <plurals name="privacy_delete_emoji_count">
+        <item quantity="zero">لا توجد رموز تعبيرية محفوظة</item>
+        <item quantity="one">رمز تعبيري واحد محفوظ (أخيرة ومفضلة ومثبَّتة) · يطلب التأكيد</item>
+        <item quantity="two">رمزان تعبيريان محفوظان (أخيرة ومفضلة ومثبَّتة) · يطلب التأكيد</item>
+        <item quantity="few">%d رموز تعبيرية محفوظة (أخيرة ومفضلة ومثبَّتة) · يطلب التأكيد</item>
+        <item quantity="many">%d رمزاً تعبيرياً محفوظاً (أخيرة ومفضلة ومثبَّتة) · يطلب التأكيد</item>
+        <item quantity="other">%d رمز تعبيري محفوظ (أخيرة ومفضلة ومثبَّتة) · يطلب التأكيد</item>
+    </plurals>
     <string name="privacy_delete_emoji_confirm_title">حذف سجل الرموز التعبيرية؟</string>
     <string name="privacy_delete_emoji_confirm_body">سيتم مسح الرموز التعبيرية الأخيرة والمفضلة والمثبَّتة على هذا الجهاز.</string>
     <string name="toast_emoji_deleted">حُذف سجل الرموز التعبيرية</string>
@@ -308,6 +326,10 @@
     <string name="emoji_pin_added">ثُبِّت في اللوحة الجانبية</string>
     <string name="emoji_pin_removed">أُلغي تثبيته من اللوحة الجانبية</string>
     <string name="emoji_pin_limit">الحد الأقصى %1$d رموز مثبَّتة</string>
+    <string name="emoji_action_pin">اضغط مطوّلاً للتثبيت</string>
+    <string name="emoji_action_unpin">اضغط مطوّلاً لإلغاء التثبيت</string>
+    <string name="emoji_action_favorite">اضغط مطوّلاً للإضافة إلى المفضلة</string>
+    <string name="emoji_action_unfavorite">اضغط مطوّلاً للإزالة من المفضلة</string>
     <string name="emoji_browse_all">تصفّح كل الرموز التعبيرية</string>
     <string name="emoji_search_hint">البحث في الرموز التعبيرية</string>
     <string name="emoji_search_empty_a11y">البحث في الرموز التعبيرية، فارغ</string>

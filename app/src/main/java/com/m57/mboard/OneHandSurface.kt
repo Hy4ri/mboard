@@ -80,19 +80,25 @@ class OneHandSurface(
             if (show) beforeShow()
             keyboard.cancelTouch()
             animator?.cancel()
-            view.visibility = View.VISIBLE
-            animator =
-                ValueAnimator.ofFloat(amount, if (show) 1f else 0f).apply {
-                    duration = Tokens.MOTION_BASE
-                    interpolator = DecelerateInterpolator()
-                    addUpdateListener {
-                        amount = it.animatedValue as Float
-                        // The first frame of a show animation is also 0: only a finished hide removes the panel.
-                        if (!shown && amount == 0f) view.visibility = View.GONE
-                        requestLayout()
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                amount = if (show) 1f else 0f
+                view.visibility = if (show) View.VISIBLE else View.GONE
+                requestLayout()
+            } else {
+                view.visibility = View.VISIBLE
+                animator =
+                    ValueAnimator.ofFloat(amount, if (show) 1f else 0f).apply {
+                        duration = Tokens.MOTION_BASE
+                        interpolator = DecelerateInterpolator()
+                        addUpdateListener {
+                            amount = it.animatedValue as Float
+                            // The first frame of a show animation is also 0: only a finished hide removes the panel.
+                            if (!shown && amount == 0f) view.visibility = View.GONE
+                            requestLayout()
+                        }
+                        start()
                     }
-                    start()
-                }
+            }
             view.announceForAccessibility(
                 context.getString(if (show) R.string.panel_shown_a11y else R.string.panel_hidden_a11y, name),
             )

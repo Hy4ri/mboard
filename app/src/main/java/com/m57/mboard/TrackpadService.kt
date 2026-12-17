@@ -102,7 +102,7 @@ class TrackpadService : AccessibilityService() {
         if (!dockBounds.intersect(area) || dockBounds.height() <= target || dockBounds.top - area.top < target) return false
         val safeBottom = area.bottom
         area.bottom = minOf(dockBounds.top, keyboardTop() ?: safeBottom).coerceIn(area.top, safeBottom)
-        val marker = CursorMarker(this)
+        val marker = CursorMarker(this, ui.accent)
         val dock =
             LinearLayout(this).apply {
                 setBackgroundColor(ui.background)
@@ -118,6 +118,7 @@ class TrackpadService : AccessibilityService() {
                     scroll = { dx, dy -> scroll(active, dx, dy) },
                     startMove = { beginDrag(active) },
                     endMove = { endDrag(active) },
+                    cancelMove = { cancelDrag(active) },
                 ),
                 close = {
                     if (session === active) {
@@ -127,6 +128,12 @@ class TrackpadService : AccessibilityService() {
                 },
                 leftClick = { press(active, TAP_MS) },
                 rightClick = { press(active, ViewConfiguration.getLongPressTimeout().toLong() + LONG_PRESS_MARGIN_MS) },
+                onHoldChanged = { armed ->
+                    if (session === active) {
+                        if (!armed) active.dragStart = null
+                        active.marker.setDragState(armed, active.dragStart)
+                    }
+                },
             )
         active.hold = controls.hold
         active.close = controls.close
@@ -260,7 +267,15 @@ class TrackpadService : AccessibilityService() {
     private fun beginDrag(active: Session) {
         if (session !== active) return
         move(active, 0f, 0f)
-        active.dragStart = if (active.hold?.isSelected == true && !active.area.isEmpty) PointF(active.x, active.y) else null
+        val armed = active.hold?.isSelected == true
+        active.dragStart = if (armed && !active.area.isEmpty) PointF(active.x, active.y) else null
+        active.marker.setDragState(armed, active.dragStart)
+    }
+
+    private fun cancelDrag(active: Session) {
+        if (session !== active) return
+        active.dragStart = null
+        active.marker.setDragState(active.hold?.isSelected == true, null)
     }
 
     private fun endDrag(active: Session) {
@@ -269,16 +284,23 @@ class TrackpadService : AccessibilityService() {
         active.dragStart = null
         move(active, 0f, 0f)
         val area = active.area
-        if (area.isEmpty) return
+        if (area.isEmpty) {
+            active.marker.setDragState(active.hold?.isSelected == true, null)
+            return
+        }
         val x = start.x.coerceIn(area.left.toFloat(), (area.right - 1).toFloat())
         val y = start.y.coerceIn(area.top.toFloat(), (area.bottom - 1).toFloat())
-        if (hypot(active.x - x, active.y - y) <= ViewConfiguration.get(this).scaledTouchSlop) return
+        if (hypot(active.x - x, active.y - y) <= ViewConfiguration.get(this).scaledTouchSlop) {
+            active.marker.setDragState(active.hold?.isSelected == true, null)
+            return
+        }
         val path =
             Path().apply {
                 moveTo(x, y)
                 lineTo(active.x, active.y)
             }
         active.hold?.setTrackpadHold(false)
+        active.marker.setDragState(false, null)
         // Sending the gesture before the thumb lifts would cancel the real touch stream.
         active.dock.post { dispatch(active, path, DRAG_MS) }
     }
@@ -315,6 +337,7 @@ class TrackpadService : AccessibilityService() {
 
     private class CursorMarker(
         context: Context,
+        private val accentColor: Int,
     ) : View(context) {
         private val density = resources.displayMetrics.density
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -328,6 +351,8 @@ class TrackpadService : AccessibilityService() {
             }
         private var x = 0f
         private var y = 0f
+        private var dragArmed = false
+        private var dragStart: PointF? = null
         var offsetX = 0
         var offsetY = 0
 
@@ -344,9 +369,37 @@ class TrackpadService : AccessibilityService() {
             invalidate()
         }
 
+        fun setDragState(
+            armed: Boolean,
+            start: PointF?,
+        ) {
+            dragArmed = armed
+            dragStart = start?.let { PointF(it.x, it.y) }
+            invalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
+            val tipX = x - offsetX
+            val tipY = y - offsetY
+            dragStart?.let { start ->
+                val sx = start.x - offsetX
+                val sy = start.y - offsetY
+                ink.style = Paint.Style.STROKE
+                ink.strokeWidth = 2.5f * density
+                ink.strokeCap = Paint.Cap.ROUND
+                ink.color = accentColor
+                canvas.drawLine(sx, sy, tipX, tipY, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(sx, sy, 4f * density, ink)
+            }
+            if (dragArmed) {
+                ink.style = Paint.Style.STROKE
+                ink.strokeWidth = 2f * density
+                ink.color = accentColor
+                canvas.drawCircle(tipX, tipY, 7f * density, ink)
+            }
             canvas.save()
-            canvas.translate(x - offsetX, y - offsetY)
+            canvas.translate(tipX, tipY)
             canvas.scale(density, density)
             ink.style = Paint.Style.STROKE
             ink.strokeWidth = 2.5f

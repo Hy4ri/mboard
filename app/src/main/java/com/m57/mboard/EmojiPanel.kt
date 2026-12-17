@@ -7,10 +7,12 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,6 +30,8 @@ class EmojiPanel(
     private var all = Emojis.cached()
     private var byText = all.associateBy { it.text }
     private val categories = LinearLayout(context)
+    private var categoryNames = emptyList<String>()
+    private val categoryButtons = LinkedHashMap<String, ImageButton>()
     private val grid = GridView(context)
     private val empty =
         ui.label("", Tokens.TEXT_ROW, true).apply {
@@ -80,6 +84,8 @@ class EmojiPanel(
         val tabScroll =
             HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
+                isHorizontalFadingEdgeEnabled = true
+                setFadingEdgeLength(ui.dp(Tokens.SPACE_4))
                 addView(categories)
             }
         addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, ui.dp(Tokens.TARGET_MIN)))
@@ -107,7 +113,9 @@ class EmojiPanel(
     }
 
     private fun updateClear() {
+        val onRecent = active == "Recent"
         val hasRecent = !privateMode && history.recent().isNotEmpty()
+        clear.visibility = if (onRecent) View.VISIBLE else View.GONE
         ui.setEnabledLook(clear, hasRecent)
         clear.background = ui.ripple(if (confirmingClear) ui.accent else android.graphics.Color.TRANSPARENT)
         clear.imageTintList = ColorStateList.valueOf(if (confirmingClear) ui.onAccent else ui.text)
@@ -124,20 +132,36 @@ class EmojiPanel(
     }
 
     private fun buildCategories() {
-        categories.removeAllViews()
-        (listOf("Recent", "Favorites", "All") + all.map { it.category }.filter(String::isNotBlank).distinct()).forEach { name ->
-            categories.addView(
-                tab(categoryIcon(name), categoryLabel(name), active == name) {
-                    active = name
-                    confirmingClear = false
-                    removeCallbacks(unarmRunnable)
-                    updateClear()
-                    buildCategories()
-                    updateItems()
-                    grid.setSelection(0)
-                },
-                LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TARGET_MIN)),
-            )
+        val names = listOf("Recent", "Favorites", "All") + all.map { it.category }.filter(String::isNotBlank).distinct()
+        if (names != categoryNames) {
+            categoryNames = names
+            categoryButtons.clear()
+            categories.removeAllViews()
+            names.forEach { name ->
+                val button =
+                    tab(categoryIcon(name), categoryLabel(name), active == name) {
+                        active = name
+                        confirmingClear = false
+                        removeCallbacks(unarmRunnable)
+                        updateClear()
+                        updateCategorySelection()
+                        updateItems()
+                        grid.setSelection(0)
+                    }
+                categoryButtons[name] = button
+                categories.addView(button, LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TARGET_MIN)))
+            }
+        } else {
+            updateCategorySelection()
+        }
+    }
+
+    private fun updateCategorySelection() {
+        categoryButtons.forEach { (name, button) ->
+            val selected = active == name
+            button.isSelected = selected
+            button.imageTintList = ColorStateList.valueOf(if (selected) ui.onAccent else ui.text)
+            button.background = ui.ripple(if (selected) ui.accent else android.graphics.Color.TRANSPARENT)
         }
     }
 
@@ -325,7 +349,31 @@ private class EmojiAdapter(
                 isFavorite -> ui.context.getString(R.string.emoji_cell_favorite_a11y, emoji.name)
                 else -> emoji.name
             }
-        cell.container.tooltipText = emoji.name
+        val longClickLabel =
+            ui.context.getString(
+                when {
+                    recentMode && isPinned -> R.string.emoji_action_unpin
+                    recentMode -> R.string.emoji_action_pin
+                    isFavorite -> R.string.emoji_action_unfavorite
+                    else -> R.string.emoji_action_favorite
+                },
+            )
+        cell.container.accessibilityDelegate =
+            object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: AccessibilityNodeInfo,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.addAction(
+                        AccessibilityNodeInfo.AccessibilityAction(
+                            AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                            longClickLabel,
+                        ),
+                    )
+                }
+            }
+        cell.container.tooltipText = "${emoji.name} · $longClickLabel"
         // The service records recent emoji only after the editor accepts the commit.
         cell.container.setOnClickListener { onPick(emoji.text) }
         cell.container.setOnLongClickListener {

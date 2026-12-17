@@ -9,9 +9,9 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -24,6 +24,7 @@ internal class TrackpadView(
     private val scroll: (Float, Float) -> Unit,
     private val startMove: () -> Unit,
     private val endMove: () -> Unit,
+    private val cancelMove: () -> Unit = {},
 ) : TextView(ui.context) {
     private enum class Gesture { POINTER, EDGE, MULTI }
 
@@ -156,6 +157,7 @@ internal class TrackpadView(
                 moved = false
                 gesture = Gesture.POINTER
                 twoDown = false
+                cancelMove()
             }
         }
         return true
@@ -198,6 +200,7 @@ internal fun LinearLayout.addTrackpadControls(
     close: () -> Unit,
     leftClick: () -> Unit,
     rightClick: () -> Unit,
+    onHoldChanged: (Boolean) -> Unit = {},
 ): TrackpadControls {
     orientation = LinearLayout.HORIZONTAL
     val railWidth = ui.dp(Tokens.TARGET_MIN)
@@ -213,6 +216,7 @@ internal fun LinearLayout.addTrackpadControls(
         return button
     }
 
+    val closeButton = action(R.drawable.ic_close, R.string.action_close, close)
     action(R.drawable.ic_mouse_left, R.string.trackpad_left_description, leftClick)
     action(R.drawable.ic_mouse_right, R.string.trackpad_right_description, rightClick)
     val hold =
@@ -223,26 +227,20 @@ internal fun LinearLayout.addTrackpadControls(
                     addState(intArrayOf(), ui.ripple())
                 }
             setTrackpadHold(false)
-            setOnClickListener { setTrackpadHold(!isSelected) }
+            setOnClickListener {
+                val armed = !isSelected
+                setTrackpadHold(armed)
+                onHoldChanged(armed)
+            }
         }
-    val closeButton =
-        ui.icon(R.drawable.ic_close, context.getString(R.string.action_close), close).apply {
-            background = ui.ripple(ui.surface)
+    val railScroll =
+        ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            isFillViewport = true
+            addView(rail, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-    val trackSurface =
-        FrameLayout(context).apply {
-            addView(pad, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            val size = ui.dp(Tokens.TARGET_MIN)
-            addView(
-                closeButton,
-                FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.END).apply {
-                    topMargin = ui.dp(Tokens.SPACE_1)
-                    marginEnd = ui.dp(Tokens.SPACE_2)
-                },
-            )
-        }
-    addView(trackSurface, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-    addView(rail, LinearLayout.LayoutParams(railWidth, LinearLayout.LayoutParams.MATCH_PARENT))
+    addView(pad, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+    addView(railScroll, LinearLayout.LayoutParams(railWidth, LinearLayout.LayoutParams.MATCH_PARENT))
     return TrackpadControls(hold, closeButton)
 }
 

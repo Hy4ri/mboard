@@ -88,7 +88,7 @@ class SettingsUi(
             background = ui.ripple(ui.surface, cardRadii())
             val checkedState = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
             // Thumb contrasts with its own track in both states; the track tokens keep on/off readable at a glance.
-            thumbTintList = ColorStateList(checkedState, intArrayOf(ui.onAccent, ui.text))
+            thumbTintList = ColorStateList(checkedState, intArrayOf(ui.switchThumbOn, ui.switchThumbOff))
             // The stock track drawable is drawn at 30 % alpha, which would defeat the contrast tokens: draw it opaque.
             trackDrawable =
                 StateListDrawable().apply {

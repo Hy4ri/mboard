@@ -1,6 +1,7 @@
 package com.m57.mboard
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -28,6 +29,13 @@ class ClipboardPanel(
     private val undoRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
     private var deleted: Clip? = null
     private var confirmingClear = false
+    private val unarmRunnable =
+        Runnable {
+            if (confirmingClear) {
+                confirmingClear = false
+                refresh(false)
+            }
+        }
     var historyPaused = false
     private val pasteCurrent =
         ui.icon(R.drawable.ic_paste, context.getString(R.string.clip_paste_current)) {
@@ -49,11 +57,14 @@ class ClipboardPanel(
             val hasUnpinned = clips.any { !it.pinned }
             if (hasUnpinned) {
                 if (confirmingClear) {
+                    removeCallbacks(unarmRunnable)
                     deleted = null
                     store.clearUnpinned()
                     confirmingClear = false
                 } else {
                     confirmingClear = true
+                    removeCallbacks(unarmRunnable)
+                    postDelayed(unarmRunnable, CLEAR_ARM_TIMEOUT_MS)
                 }
                 refresh(false)
             }
@@ -72,7 +83,10 @@ class ClipboardPanel(
     fun refresh() = refresh(true)
 
     private fun refresh(opening: Boolean) {
-        if (opening) confirmingClear = false
+        if (opening) {
+            confirmingClear = false
+            removeCallbacks(unarmRunnable)
+        }
         val scroll = scroller.scrollY
         val clips = store.all()
         val totalCount = clips.size
@@ -83,7 +97,13 @@ class ClipboardPanel(
         header.title.text = context.getString(R.string.clip_header_counts, clipsLabel, pinnedLabel)
 
         val hasUnpinned = clips.any { !it.pinned }
+        if (!hasUnpinned && confirmingClear) {
+            confirmingClear = false
+            removeCallbacks(unarmRunnable)
+        }
         clear.text = context.getString(if (confirmingClear) R.string.clip_confirm_clear else R.string.clip_clear_unpinned)
+        clear.background = ui.ripple(if (confirmingClear) ui.accent else ui.surface)
+        clear.setTextColor(if (confirmingClear) ui.onAccent else ui.text)
         ui.setEnabledLook(clear, hasUnpinned)
         clear.tooltipText =
             context.getString(
@@ -177,22 +197,22 @@ class ClipboardPanel(
         val bubble =
             LinearLayout(context).apply {
                 orientation = VERTICAL
-                background = ui.ripple(ui.surface)
-                minimumHeight = ui.dp(BUBBLE_MIN_HEIGHT_DP)
-            }
-
-        val preview = if (clip.text.length > PREVIEW_CHARS) clip.text.take(PREVIEW_CHARS).trimEnd() + "…" else clip.text
-        val textArea =
-            FrameLayout(context).apply {
                 isClickable = true
                 isFocusable = true
-                background = ui.ripple()
+                background = ui.ripple(if (clip.pinned) ui.accentContainer else ui.surface)
+                minimumHeight = ui.dp(BUBBLE_MIN_HEIGHT_DP)
                 contentDescription =
                     context.getString(
                         if (clip.pinned) R.string.clip_paste_pinned_a11y else R.string.clip_paste_a11y,
                         clip.text.take(80),
                     )
                 setOnClickListener { onPaste(clip.text) }
+            }
+
+        val preview = if (clip.text.length > PREVIEW_CHARS) clip.text.take(PREVIEW_CHARS).trimEnd() + "…" else clip.text
+        val textArea =
+            FrameLayout(context).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 addView(
                     ui.label(preview, Tokens.TEXT_BODY).apply {
                         maxLines = 3
@@ -220,22 +240,27 @@ class ClipboardPanel(
             }
 
         val pinButton =
-            ui.icon(
-                if (clip.pinned) R.drawable.ic_push_pin_fill1 else R.drawable.ic_push_pin,
-                context.getString(if (clip.pinned) R.string.clip_unpin else R.string.clip_pin),
-            ) {
-                if (!store.togglePin(clip.text)) {
-                    Toast.makeText(context, R.string.clip_pin_limit, Toast.LENGTH_SHORT).show()
+            ui
+                .icon(
+                    if (clip.pinned) R.drawable.ic_push_pin_fill1 else R.drawable.ic_push_pin,
+                    context.getString(if (clip.pinned) R.string.clip_unpin else R.string.clip_pin),
+                ) {
+                    if (!store.togglePin(clip.text)) {
+                        Toast.makeText(context, R.string.clip_pin_limit, Toast.LENGTH_SHORT).show()
+                    }
+                    confirmingClear = false
+                    removeCallbacks(unarmRunnable)
+                    refresh(false)
+                }.apply {
+                    imageTintList = ColorStateList.valueOf(if (clip.pinned) ui.accentInk else ui.text)
                 }
-                confirmingClear = false
-                refresh(false)
-            }
 
         val deleteButton =
             ui.icon(R.drawable.ic_close, context.getString(R.string.clip_delete)) {
                 store.remove(clip.text)
                 deleted = clip
                 confirmingClear = false
+                removeCallbacks(unarmRunnable)
                 refresh(false)
             }
 
@@ -250,6 +275,7 @@ class ClipboardPanel(
     private companion object {
         const val BUBBLE_MIN_HEIGHT_DP = 72
         const val PREVIEW_CHARS = 120
+        const val CLEAR_ARM_TIMEOUT_MS = 3000L
     }
 
     override fun onVisibilityChanged(
@@ -257,6 +283,15 @@ class ClipboardPanel(
         visibility: Int,
     ) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE) deleted = null
+        if (visibility != VISIBLE) {
+            deleted = null
+            confirmingClear = false
+            removeCallbacks(unarmRunnable)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        removeCallbacks(unarmRunnable)
     }
 }

@@ -178,4 +178,7 @@ object Tokens {
         val lb = luminance(b)
         return (maxOf(la, lb) + .05) / (minOf(la, lb) + .05)
     }
+
+    /** Highest-contrast ink ([onLightFill] or [onDarkFill]) for text or glyphs drawn on [fill]. */
+    fun bestOn(fill: Int): Int = if (contrast(fill, onLightFill) >= contrast(fill, onDarkFill)) onLightFill else onDarkFill
 }

@@ -418,10 +418,13 @@ class KeyboardView(
             val cursorKey = isCursorScrubbing && cell.key == Keys.SPACE
             val active = cell == current && pointer != MotionEvent.INVALID_POINTER_ID
             val special = cell.kind == KeyKind.FUNCTION
+            val shiftLocked = cell.key == Keys.SHIFT && capsLocked
+            val shiftActive = cell.key == Keys.SHIFT && (shifted || capsLocked)
             val base =
                 when {
                     cursorKey -> ui.accentContainer
-                    cell.key == Keys.SHIFT && (shifted || capsLocked) -> ui.accentContainer
+                    shiftLocked -> ui.accent
+                    shiftActive -> ui.accentContainer
                     special -> ui.functionSurface
                     else -> ui.surface
                 }
@@ -441,7 +444,12 @@ class KeyboardView(
                 canvas.drawRoundRect(cell.rect, radius, radius, paint)
                 paint.style = Paint.Style.FILL
             }
-            val foreground = if (cursorKey) ui.accentInk else ui.text
+            val foreground =
+                when {
+                    shiftLocked -> ui.onAccent
+                    cursorKey || shiftActive -> ui.accentInk
+                    else -> ui.text
+                }
             val drawable =
                 when (cell.key) {
                     Keys.GLOBE -> {
@@ -597,9 +605,10 @@ class KeyboardView(
         radius: Float,
     ) {
         val rect = cell.rect
+        val topAllowance = -(Tokens.TOOLBAR_HEIGHT * density)
         previewBubble.set(
             rect.left - rect.width() * .2f,
-            (rect.top - rowHeight * .55f).coerceAtLeast(0f),
+            (rect.top - activeRowHeight * .55f).coerceAtLeast(topAllowance),
             rect.right + rect.width() * .2f,
             rect.bottom,
         )
@@ -654,8 +663,9 @@ class KeyboardView(
         alts = (listOf(base.key) + extra).map { if (shifted || capsLocked) it.uppercase(Locale.ROOT) else it }
         val cellWidth = minOf(maxOf(base.rect.width(), Tokens.STRIP_HEIGHT * density), width.toFloat() / alts.size)
         val left = (base.rect.centerX() - cellWidth / 2).coerceIn(0f, (width - cellWidth * alts.size).coerceAtLeast(0f))
-        val top = (base.rect.top - rowHeight).coerceAtLeast(0f)
-        altRects = alts.indices.map { RectF(left + it * cellWidth, top, left + (it + 1) * cellWidth, top + rowHeight) }
+        val stripHeight = minOf(activeRowHeight, Tokens.TARGET_MIN * density)
+        val top = (base.rect.top - stripHeight - gap).coerceAtLeast(-(Tokens.TOOLBAR_HEIGHT * density))
+        altRects = alts.indices.map { RectF(left + it * cellWidth, top, left + (it + 1) * cellWidth, top + stripHeight) }
         altSelected = 0
         altOriginX = lastX
         setPopup(null)

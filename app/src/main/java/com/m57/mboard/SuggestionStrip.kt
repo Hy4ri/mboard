@@ -103,8 +103,7 @@ class SuggestionStrip(
         addresses: Boolean = false,
     ) {
         val visible = words.take(3)
-        // Only a real change of words animates; rerenders with the same list stay still while typing.
-        val changed = visible != shown
+        val wasEmpty = shown.isEmpty()
         shown = visible
         if (!firstSuggestionLogged && visible.isNotEmpty()) {
             firstSuggestionLogged = true
@@ -140,7 +139,7 @@ class SuggestionStrip(
                 buttonAddresses[index] = addresses
                 button.ellipsize = if (addresses) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
             }
-            if (changed && word != null) {
+            if (wasEmpty && word != null && android.animation.ValueAnimator.areAnimatorsEnabled()) {
                 button.animate().cancel()
                 button.alpha = ui.disabledAlpha
                 button.translationY = ui.dp(Tokens.SPACE_1).toFloat()
@@ -150,6 +149,10 @@ class SuggestionStrip(
                     .translationY(0f)
                     .setDuration(Tokens.MOTION_FAST)
                     .start()
+            } else if (word != null) {
+                button.animate().cancel()
+                button.alpha = 1f
+                button.translationY = 0f
             }
             button.contentDescription =
                 word?.let {

@@ -44,7 +44,7 @@ class BoardUi(
     val accent = customAccent ?: if (dark) preset.dark else preset.light
     val onAccent =
         if (customAccent != null) {
-            if (luminance(customAccent) > .5f) Tokens.onLightFill else Tokens.onDarkFill
+            Tokens.bestOn(customAccent)
         } else {
             if (dark) preset.darkOn else preset.lightOn
         }
@@ -63,6 +63,8 @@ class BoardUi(
     val accentContainer = mix(surface, accent, Tokens.ACCENT_CONTAINER_MIX)
     val switchTrackOff = mix(surface, text, Tokens.SWITCH_TRACK_OFF_MIX)
     val switchTrackOn = mix(surface, controlAccent, Tokens.SWITCH_TRACK_ON_MIX)
+    val switchThumbOff = Tokens.bestOn(switchTrackOff)
+    val switchThumbOn = Tokens.bestOn(switchTrackOn)
     val disabledAlpha = Tokens.DISABLED_ALPHA
 
     fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
@@ -177,8 +179,6 @@ class BoardUi(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(Tokens.SPACE_5), 0, dp(Tokens.SPACE_3))
         }
-
-    private fun luminance(value: Int) = Color.luminance(value)
 
     /** Disabled look for any control: same glyph or text at [Tokens.DISABLED_ALPHA]; never hidden. */
     fun setEnabledLook(

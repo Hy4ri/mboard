@@ -356,7 +356,11 @@ class MboardService : InputMethodService() {
                 gravity = Gravity.CENTER_VERTICAL
             }
         suggestionStrip = SuggestionStrip(this, ::acceptSuggestion)
-        val body = FrameLayout(this)
+        val body =
+            FrameLayout(this).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
         panelBody = body
         val fill = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         keyboardSurface =
@@ -377,10 +381,14 @@ class MboardService : InputMethodService() {
         val root =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 setBackgroundColor(ui.background)
                 addView(
                     HorizontalScrollView(this@MboardService).apply {
                         isHorizontalScrollBarEnabled = false
+                        isHorizontalFadingEdgeEnabled = true
+                        setFadingEdgeLength(ui.dp(Tokens.SPACE_5))
                         addView(toolbar)
                     },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(Tokens.TOOLBAR_HEIGHT)),
@@ -1080,7 +1088,7 @@ class MboardService : InputMethodService() {
             return
         }
         bar.removeAllViews()
-        val targetHeight = ui.dp(if (mode == Mode.CALCULATOR) Tokens.PANEL_HEADER else Tokens.STRIP_HEIGHT)
+        val targetHeight = ui.dp(if (mode == Mode.CALCULATOR || mode == Mode.EMOJI_SEARCH) Tokens.PANEL_HEADER else Tokens.STRIP_HEIGHT)
         if (bar.layoutParams.height != targetHeight) {
             bar.layoutParams = bar.layoutParams.apply { height = targetHeight }
         }
@@ -1110,10 +1118,10 @@ class MboardService : InputMethodService() {
             }
 
             Mode.EMOJI_SEARCH -> {
-                // Field and results share the row by weight (about 45 / 55), never below a readable field width.
+                // Field and results share the row evenly, never below a readable field width.
                 bar.addView(
                     emojiSearchField().apply { minimumWidth = ui.dp(Tokens.TARGET_MIN * 3) },
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 9f).apply {
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 11f).apply {
                         marginStart = ui.dp(Tokens.SPACE_2)
                         marginEnd = ui.dp(Tokens.SPACE_1)
                     },
@@ -1164,6 +1172,8 @@ class MboardService : InputMethodService() {
                 bar.addView(
                     HorizontalScrollView(this).apply {
                         isHorizontalScrollBarEnabled = false
+                        isHorizontalFadingEdgeEnabled = true
+                        setFadingEdgeLength(ui.dp(Tokens.SPACE_4))
                         addView(row)
                     },
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 11f),
@@ -1233,14 +1243,16 @@ class MboardService : InputMethodService() {
                     )
                 setPaddingRelative(ui.dp(Tokens.SPACE_3), 0, 0, 0)
             }
-        field.addView(
-            android.widget.ImageView(this).apply {
-                setImageResource(R.drawable.ic_search)
-                imageTintList = ColorStateList.valueOf(ui.muted)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            },
-            LinearLayout.LayoutParams(ui.dp(Tokens.ICON_SMALL), ui.dp(Tokens.ICON_SMALL)),
-        )
+        if (query.isEmpty()) {
+            field.addView(
+                android.widget.ImageView(this).apply {
+                    setImageResource(R.drawable.ic_search)
+                    imageTintList = ColorStateList.valueOf(ui.muted)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LinearLayout.LayoutParams(ui.dp(Tokens.ICON_SMALL), ui.dp(Tokens.ICON_SMALL)),
+            )
+        }
         val text =
             if (query.isEmpty()) {
                 android.text.SpannableString(getString(R.string.emoji_search_hint))
@@ -1278,9 +1290,9 @@ class MboardService : InputMethodService() {
                         val inset = ui.dp((Tokens.TARGET_MIN - Tokens.ICON_SMALL) / 2)
                         setPadding(
                             inset,
-                            (ui.dp(Tokens.STRIP_HEIGHT) - ui.dp(Tokens.ICON_SMALL)) / 2,
+                            (ui.dp(Tokens.PANEL_HEADER) - ui.dp(Tokens.ICON_SMALL)) / 2,
                             inset,
-                            (ui.dp(Tokens.STRIP_HEIGHT) - ui.dp(Tokens.ICON_SMALL)) / 2,
+                            (ui.dp(Tokens.PANEL_HEADER) - ui.dp(Tokens.ICON_SMALL)) / 2,
                         )
                     },
                 LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), LinearLayout.LayoutParams.MATCH_PARENT),
