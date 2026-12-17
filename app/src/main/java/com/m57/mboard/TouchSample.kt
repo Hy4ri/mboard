@@ -53,11 +53,24 @@ internal class TouchCorrectionEvidence(
         typed: String,
         candidate: String,
     ): Double {
-        if (typed.length != candidate.length) return 0.0
+        if (typed.isEmpty() || candidate.isEmpty()) return 0.0
+        if (candidate.length >= typed.length) {
+            return substitutionWeight(typed, candidate)
+        }
+        if (typed.length == candidate.length + 1) {
+            return strayInsertionWeight(typed, candidate)
+        }
+        return 0.0
+    }
+
+    /** Equal-length or prefix-aligned 1-character substitution within [typed.indices]. */
+    private fun substitutionWeight(
+        typed: String,
+        candidate: String,
+    ): Double {
         var changed = -1
         for (i in typed.indices) {
             if (typed[i].equals(candidate[i], ignoreCase = true)) continue
-            // Insertions, deletions, transpositions and multi-edit alignment have no one-to-one touch evidence.
             if (changed >= 0) return 0.0
             changed = i
         }
@@ -68,5 +81,30 @@ internal class TouchCorrectionEvidence(
         val actual = touch.normalizedDistanceSquared(target) ?: return 0.0
         val centered = touch.centeredDistanceSquared(target) ?: return 0.0
         return ((centered - actual) * 0.5).coerceIn(-0.75, 0.75)
+    }
+
+    /** Single stray-key insertion where deleting index k yields [candidate] and tap k leaned toward a neighbor. */
+    private fun strayInsertionWeight(
+        typed: String,
+        candidate: String,
+    ): Double {
+        var k = 0
+        while (k < candidate.length && typed[k].equals(candidate[k], ignoreCase = true)) k++
+        for (i in k until candidate.length) {
+            if (!typed[i + 1].equals(candidate[i], ignoreCase = true)) return 0.0
+        }
+        val touch = samples.getOrNull(k) ?: return 0.0
+        if (!touch.key.equals(typed[k], ignoreCase = true)) return 0.0
+        var best = 0.0
+        val neighbors = listOfNotNull(typed.getOrNull(k - 1), typed.getOrNull(k + 1))
+        for (neighbor in neighbors) {
+            if (neighbor.equals(typed[k], ignoreCase = true)) continue
+            val centered = touch.centeredDistanceSquared(neighbor) ?: continue
+            if (centered > 2.25) continue
+            val actual = touch.normalizedDistanceSquared(neighbor) ?: continue
+            val gain = (centered - actual) * 0.35
+            if (gain > best) best = gain
+        }
+        return best.coerceIn(0.0, 0.45)
     }
 }

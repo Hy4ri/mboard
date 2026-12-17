@@ -474,6 +474,7 @@ class WordSuggestions(
                 exactCandidates = exactCandidates,
                 userWords = userWords,
                 originalReading = neutralReading,
+                evidence = evidence,
             )
         return WordEvaluation(autoCorrection, hint, split, ranked)
     }
@@ -527,13 +528,16 @@ class WordSuggestions(
         if (options.isEmpty()) return null
         if (options.size == 1) return options.first().word
         val scores = options.map { ln(scorer.probability(it.word, includeUserWords = false)) + ln(it.channelWeight) }
-        val winner = confidentCorrection(scores) ?: return null
-        // A touch may expose ambiguity, but it cannot turn an unapproved alternative into a forced replacement.
-        if (evidence != null) {
-            val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
-            if (confidentCorrection(touchScores) != winner) return null
+        val neutralWinner = confidentCorrection(scores)
+        if (evidence == null) return neutralWinner?.let { options[it].word }
+        val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+        val touchWinner = confidentCorrection(touchScores) ?: return null
+        if (neutralWinner != null) {
+            return if (touchWinner == neutralWinner) options[neutralWinner].word else null
         }
-        return options[winner].word
+        // Touch can break a genuine neighbor tie among already-eligible options, never force an unrelated word.
+        val bestNeutral = scores.max()
+        return if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) options[touchWinner].word else null
     }
 
     private fun confidentCorrection(scores: List<Double>): Int? {
@@ -867,6 +871,7 @@ class WordSuggestions(
         exactCandidates: List<WordDictionary.Candidate>,
         userWords: Map<String, Int>,
         originalReading: String?,
+        evidence: CorrectionEvidence? = null,
     ): List<String> {
         val scores = LinkedHashMap<String, Double>()
         val contractionChoices = ArrayList<String>()
@@ -891,7 +896,8 @@ class WordSuggestions(
             for (c in fuzzyCandidates) {
                 val frequency = model.dictionary.frequency(c.word)
                 val weight = if (frequency > 0) c.score / frequency else 1.0
-                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
             }
         }
 
@@ -913,7 +919,8 @@ class WordSuggestions(
         if (language.script == Script.ARABIC && typed.length >= 4 && exactWords.isEmpty() && cliticExact == 0) {
             for (c in model.dictionary.cliticFuzzyCompletions(typed, 4, dialect)) {
                 if (candidateKey(c.word) in exactWords) continue
-                consider(c.word, ln(scorer.probability(c.word, c.score.toLong())) - CLITIC_COST - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word, c.score.toLong())) + touchBonus - CLITIC_COST - FUZZY_COST)
             }
         }
 
@@ -922,7 +929,8 @@ class WordSuggestions(
             for (c in model.dictionary.ruleCompletions(typed, model.misspellRules, 4)) {
                 val frequency = model.dictionary.frequency(c.word)
                 val weight = c.score / maxOf(1L, frequency)
-                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) - FUZZY_COST)
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
             }
         }
 
@@ -1200,6 +1208,7 @@ class WordSuggestions(
         const val BETA = 3.0
         const val DIALECT_BETA = 3.0
         val CORRECTION_LOG_GAP = ln(3.0)
+        const val TOUCH_TIE_BREAK_MARGIN = 0.75
         const val REPEAT_MIN_SHARE = 0.02
         const val LEARNED_BETA = 3.0
 

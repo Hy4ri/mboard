@@ -59,7 +59,22 @@ class MboardService : InputMethodService() {
         val emojiSuggestions: Boolean,
         val privateSession: Boolean,
         val phrases: List<String>,
+        val touchSignature: Int,
     )
+
+    private fun touchSignature(touches: List<TouchSample?>): Int {
+        if (touches.isEmpty()) return 0
+        var h = touches.size
+        for (t in touches) {
+            h = 31 * h +
+                if (t == null) {
+                    0
+                } else {
+                    ((t.key.code * 31 + (t.x * 10f).toInt()) * 31 + (t.y * 10f).toInt())
+                }
+        }
+        return h
+    }
 
     private fun invalidateStripPlan() {
         stripRevision++
@@ -757,7 +772,7 @@ class MboardService : InputMethodService() {
             suggestionsEnabled = settings.suggestions,
             autoCorrect = settings.autoCorrect,
             useLearnedHistory = !privateSession,
-            touchesFor = { context -> if (learningAllowed()) input.touchSamples(context) else emptyList() },
+            touchesFor = { context -> if (touchEvidenceAllowed()) input.touchSamples(context) else emptyList() },
             arabizi = settings.arabiziSuggestions,
             numeric = fieldPolicy.numeric,
             password = fieldPolicy.password,
@@ -821,6 +836,8 @@ class MboardService : InputMethodService() {
         val editorText = prefetchedEditorText ?: readEditorText()
         val phrasesList = phrases.all()
         val emojiSuggestions = settings.emojiSuggestions
+        val context = stripPlanner.context(editorText)
+        val touches = if (touchEvidenceAllowed()) input.touchSamples(context) else emptyList()
         val snapshot =
             PlanSnapshot(
                 generation = editorGeneration,
@@ -837,12 +854,11 @@ class MboardService : InputMethodService() {
                 emojiSuggestions = emojiSuggestions,
                 privateSession = privateSession,
                 phrases = phrasesList,
+                touchSignature = touchSignature(touches),
             )
         if (snapshot == lastPlannedSnapshot) return
         lastPlannedSnapshot = snapshot
         val requestId = ++planRequestId
-        val context = stripPlanner.context(editorText)
-        val touches = if (learningAllowed()) input.touchSamples(context) else emptyList()
         val snapshotPolicy = policy.copy(touchesFor = { touches })
         val generation = editorGeneration
         val emojiFn = if (emojiSuggestions) Emojis::forWord else null
@@ -1558,7 +1574,7 @@ class MboardService : InputMethodService() {
                     if (kv.shifted) key.uppercase(Locale.ROOT) else key,
                     key,
                     pickedTail,
-                    touch = touch?.takeIf { language.script == Script.LATIN && learningAllowed() },
+                    touch = touch?.takeIf { touchEvidenceAllowed() },
                 )
                 if (!kv.capsLocked) kv.shifted = false
             }
@@ -1569,6 +1585,10 @@ class MboardService : InputMethodService() {
         suggestionHandler.removeCallbacks(refreshSuggestions)
         suggestionHandler.postDelayed(refreshSuggestions, 30L)
     }
+
+    /** Transient in-memory tap positions are never persisted; disable only in password/numeric or non-letter layouts. */
+    private fun touchEvidenceAllowed(): Boolean =
+        !fieldPolicy.password && !fieldPolicy.numeric && mode == Mode.KEYS && keyboard?.layout == language.layout
 
     /** One recording guard for learned words, pairs and correction rejections. */
     private fun learningAllowed(): Boolean =

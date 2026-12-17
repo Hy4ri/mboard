@@ -1,11 +1,15 @@
 package com.m57.bench
 
 import android.content.Context
+import com.m57.mboard.KeyKind
+import com.m57.mboard.Language
 import com.m57.mboard.Languages
+import com.m57.mboard.TouchSample
 import com.m57.mboard.WordDictionary
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.Random
 
 /**
  * Replays text through the keyboard's suggestion code and scores it.
@@ -21,6 +25,7 @@ fun main(args: Array<String>) {
     val assets = File(opts["assets"] ?: "../app/src/main/assets")
     val dialect = "dialect" in opts
     val learning = "learning" in opts
+    val syntheticTouch = "synthetic-touch" in opts
     val limit = opts["limit"]?.toInt() ?: Int.MAX_VALUE
     val label = opts["label"] ?: "run"
     val out = File(opts["out"] ?: "results").also { it.mkdirs() }
@@ -34,6 +39,7 @@ fun main(args: Array<String>) {
     report.put("lang", language.code)
     report.put("dialect", dialect)
     report.put("learning", learning)
+    if (syntheticTouch) report.put("synthetic_touch_proxy", true)
     report.put("dictionary_load_ms", loadMs)
 
     opts["sentences"]?.let { path ->
@@ -50,7 +56,7 @@ fun main(args: Array<String>) {
                 .take(limit)
         val classification = File(opts["classification-words"] ?: "lm/seeds/words_${language.code}.tsv")
         val dictionary = classification.bufferedReader().use { WordDictionary.read(it, language) }
-        report.put("typos", TypoReplay(strip, dictionary).run(rows, File(out, "$label.typos.tsv")))
+        report.put("typos", TypoReplay(strip, dictionary, syntheticTouch).run(rows, File(out, "$label.typos.tsv")))
         report.put("typos_file", path)
     }
     File(out, "$label.json").writeText(report.toString(2))
@@ -307,7 +313,44 @@ class SentenceReplay(
 class TypoReplay(
     private val strip: Strip,
     private val classification: WordDictionary,
+    private val syntheticTouch: Boolean = false,
 ) {
+    private val touchLayout: Pair<TouchSample.Geometry, Map<Char, TouchSample.Bounds>>? =
+        if (syntheticTouch) buildSyntheticGeometry(strip.language) else null
+    private val touchRng = Random(57485L)
+
+    private fun syntheticTouches(
+        typed: String,
+        intended: String,
+    ): List<TouchSample?> {
+        val (geom, boundsMap) = touchLayout ?: return emptyList()
+        val sameLen = typed.length == intended.length
+        return List(typed.length) { i ->
+            val ch = typed[i].lowercaseChar()
+            val pressed = boundsMap[ch] ?: return@List null
+            val target = if (sameLen) intended[i].lowercaseChar() else ch
+            val targetBounds = if (target != ch) boundsMap[target] else null
+            val (x, y) =
+                if (targetBounds != null) {
+                    // Place adjacent-key typo taps 0.35 key-widths toward the intended neighbor.
+                    val dx = targetBounds.centerX - pressed.centerX
+                    val dy = targetBounds.centerY - pressed.centerY
+                    val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    if (dist > 0.001f && dist <= pressed.width * 2.1f) {
+                        val shift = 0.35f * pressed.width
+                        (pressed.centerX + dx / dist * shift) to (pressed.centerY + dy / dist * shift)
+                    } else {
+                        pressed.centerX to pressed.centerY
+                    }
+                } else {
+                    val jx = (touchRng.nextFloat() - 0.5f) * 0.1f * pressed.width
+                    val jy = (touchRng.nextFloat() - 0.5f) * 0.1f * pressed.height
+                    (pressed.centerX + jx) to (pressed.centerY + jy)
+                }
+            TouchSample(ch, x, y, geom)
+        }
+    }
+
     fun run(
         rows: List<String>,
         detailFile: File,
@@ -326,7 +369,8 @@ class TypoReplay(
             total++
             val text = if (context.isBlank()) typed else "${context.trim()} $typed"
             val c = strip.context(text)
-            val shown = strip.show(c)
+            val touches = if (syntheticTouch) syntheticTouches(typed, intended) else emptyList()
+            val shown = strip.show(c, touches = touches)
             // A typo that is itself a listed word needs sentence understanding; scored apart.
             val realWord = classification.frequency(typed) > 0
             val stats = kinds.getOrPut(if (realWord) "~real_word_typo" else kind) { IntArray(4) }
@@ -413,6 +457,26 @@ class TypoReplay(
             .put("words_modified", typoWordsModifiedObj)
             .put("by_kind", byKind)
     }
+}
+
+private fun buildSyntheticGeometry(language: Language): Pair<TouchSample.Geometry, Map<Char, TouchSample.Bounds>> {
+    val map = LinkedHashMap<Char, TouchSample.Bounds>()
+    val keyH = 100f
+    val boardW = 1000f
+    language.layout.rows.forEachIndexed { rowIdx, row ->
+        val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
+        val unitW = boardW / totalWeight
+        var x = 0f
+        val cy = (rowIdx + 0.5f) * keyH
+        for (spec in row) {
+            val w = spec.weight * unitW
+            if (spec.kind == KeyKind.CHAR && spec.code.length == 1) {
+                map[spec.code[0].lowercaseChar()] = TouchSample.Bounds(x + w / 2f, cy, w, keyH)
+            }
+            x += w
+        }
+    }
+    return TouchSample.Geometry(map) to map
 }
 
 private fun editDistance(
