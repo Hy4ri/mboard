@@ -14,7 +14,7 @@ import java.util.Random
 /**
  * Replays text through the keyboard's suggestion code and scores it.
  *
- *   --lang en|ar  --sentences FILE  --typos FILE  --dialect  --learning  --arabizi  --limit N  --label NAME  --out DIR
+ *   --lang en|ar|es  --sentences FILE  --typos FILE  --dialect  --learning  --arabizi  --limit N  --label NAME  --out DIR
  *
  * Sentences are typed letter by letter; before each letter the strip is read. A user who taps the
  * word as soon as it shows spends (letters typed + 1 tap); typing it out costs (letters + space).

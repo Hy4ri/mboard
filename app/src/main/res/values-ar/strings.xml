@@ -2,6 +2,7 @@
     <!-- Language & dialect names -->
     <string name="language_en">الإنجليزية</string>
     <string name="language_ar">العربية</string>
+    <string name="language_es">الإسبانية</string>
     <string name="languages_and">%1$s و%2$s</string>
     <string name="dialect_jordanian_title">العامّية الأردنية</string>
     <string name="dialect_jordanian_summary">إضافة مفردات محادثة محلية مثل: كيفك، بدي، هسا</string>

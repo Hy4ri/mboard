@@ -252,8 +252,50 @@ object Languages {
             knownFormsAsset = "known_forms_ar.txt",
         )
 
+    val SPANISH =
+        Language(
+            code = "es",
+            name = "Spanish",
+            label = "Español",
+            script = Script.LATIN,
+            keyRows =
+                listOf(
+                    KeySpec.chars("qwertyuiop"),
+                    KeySpec.chars("asdfghjklñ"),
+                    listOf(KeySpec.fn(Keys.SHIFT)) + KeySpec.chars("zxcvbnm") + KeySpec.fn(Keys.BACKSPACE),
+                    listOf(
+                        KeySpec.fn(Keys.SYMBOLS),
+                        KeySpec.fn(Keys.GLOBE, 1f),
+                        KeySpec.char(","),
+                        KeySpec.space(),
+                        KeySpec.char("."),
+                        KeySpec.fn(Keys.ENTER),
+                    ),
+                ),
+            alphabet = "abcdefghijklmnñopqrstuvwxyz",
+            alternates =
+                mapOf(
+                    "a" to "áàâäãåæ",
+                    "e" to "éèêëē",
+                    "i" to "íìîï",
+                    "o" to "óòôöõøœ",
+                    "u" to "úüùû",
+                    "n" to "ñ",
+                    "c" to "ç",
+                    "?" to "¿",
+                    "!" to "¡",
+                ).mapValues { (_, value) -> value.map(Char::toString) },
+            foldDiacritics = true,
+            confusions = SpanishWords.CONFUSIONS,
+            keepAsTyped = SpanishWords.KEEP_TYPED,
+            splitSingleWords = SpanishWords.SPLIT_SINGLE_WORDS,
+            splitShortWords = SpanishWords.SPLIT_SHORT_WORDS,
+            firstLetterConfusions = SpanishWords.FIRST_LETTER_CONFUSIONS,
+            letterPairs = SpanishWords.LETTER_PAIRS,
+        )
+
     /** Globe/space-swipe order; the first entry is the default. */
-    val ALL = listOf(ENGLISH, ARABIC)
+    val ALL = listOf(ENGLISH, ARABIC, SPANISH)
 
     fun byCode(code: String?) = ALL.firstOrNull { it.code == code } ?: ALL.first()
 

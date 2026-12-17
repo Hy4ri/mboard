@@ -2,10 +2,12 @@
     <string name="app_name" translatable="false">mboard</string>
     <string name="subtype_en" translatable="false">English</string>
     <string name="subtype_ar" translatable="false">العربية</string>
+    <string name="subtype_es" translatable="false">Español</string>
 
     <!-- Language & dialect names -->
     <string name="language_en">English</string>
     <string name="language_ar">Arabic</string>
+    <string name="language_es">Spanish</string>
     <string name="languages_and">%1$s and %2$s</string>
     <string name="dialect_jordanian_title">Jordanian Arabic</string>
     <string name="dialect_jordanian_summary">Add local chat words like كيفك، بدي، هسا</string>
