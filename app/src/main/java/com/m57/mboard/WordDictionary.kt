@@ -684,24 +684,26 @@ class WordDictionary private constructor(
 
     /**
      * Conservative accent restoration for Latin diacritic-folding languages (e.g. tambien -> también).
-     * Never strips a deliberately typed accent and never auto-replaces when the unaccented form is
-     * itself an attested word (esta/está, mas/más, hablo/habló).
+     * Never strips a deliberately typed accent and never auto-replaces explicit minimal pairs or
+     * words where the unaccented form is genuinely competitive (esta/está, mas/más, hablo/habló).
      */
     private fun latinAccentReading(word: String): String? {
         if (!language.foldDiacritics || word.length !in 2..32) return null
         if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return null
         val lower = word.lowercase(Locale.ROOT)
-        if (lower in language.keepAsTyped) return null
-        if (lower.any { it in LATIN_DIACRITICS }) {
-            if ((originals[lower] ?: 0L) > 0L) return null
-        }
+        if (lower in language.keepAsTyped || lower in language.confusions) return null
+        if (lower.any { it in LATIN_DIACRITICS }) return null
         val normalized = normalize(word, language) ?: return null
         val group = spellings[normalized] ?: return null
         val top = group.first()
         if (top.original == lower) return null
-        if ((originals[lower] ?: 0L) > 0L) return null
+        val typedFreq = originals[lower] ?: 0L
         val rival = group.firstOrNull { it !== top && it.original != lower }?.frequency ?: 0L
-        return if (top.frequency >= 300L && top.frequency >= 3 * rival) top.original else null
+        return if (top.frequency >= 300L && top.frequency >= 12 * typedFreq && top.frequency >= 3 * rival) {
+            top.original
+        } else {
+            null
+        }
     }
 
     /** Keep lexical eligibility here; the contextual engine makes the automatic-edit decision. */

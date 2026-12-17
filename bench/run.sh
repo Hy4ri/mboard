@@ -70,5 +70,15 @@ if have jo_human_fresh.txt; then
   run "${args[@]}" "$@"
 fi
 have en_chat.txt && { run --lang en --learning --sentences data/en_chat.txt --label en_chat_learning "$@"; }
+for set in es_subs es_tatoeba; do
+  if have "$set.txt"; then
+    args=(--lang es --sentences "data/$set.txt" --label "$set")
+    have "${set}_typos.tsv" && args+=(--typos "data/${set}_typos.tsv")
+    run "${args[@]}" "$@"
+  fi
+done
+have es_accents_typos.tsv && { run --lang es --typos data/es_accents_typos.tsv --label es_accents_typos "$@"; }
+have es_space_typos.tsv && { run --lang es --typos data/es_space_typos.tsv --label es_space_typos "$@"; }
+have es_tatoeba.txt && { run --lang es --learning --sentences data/es_tatoeba.txt --label es_tatoeba_learning "$@"; }
 for p in "${pids[@]}"; do wait "$p" || exit "$?"; done
 python3 -I scripts/summary.py "$out"
