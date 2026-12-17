@@ -233,7 +233,7 @@ fun main(args: Array<String>) {
     val language =
         when (opts.lang) {
             "auto" -> Languages.byCode(if (input.any { it in '؀'..'ۿ' }) "ar" else "en")
-            else -> Languages.ALL.firstOrNull { it.code == opts.lang } ?: fail("unknown language ${opts.lang}; use en, ar or auto")
+            else -> Languages.ALL.firstOrNull { it.code == opts.lang } ?: fail("unknown language ${opts.lang}; use en, ar, es or auto")
         }
     val dialect = opts.dialect && language.dialect != null
     if (opts.live) runLive(opts, language, dialect)

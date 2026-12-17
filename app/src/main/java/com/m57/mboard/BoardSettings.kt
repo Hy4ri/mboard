@@ -77,8 +77,45 @@ class BoardSettings(
         value: Int?,
     ) = prefs.edit().apply { if (value == null) remove("color_$role") else putInt("color_$role", value) }.apply()
 
+    var enabledLanguages: List<Language>
+        get() {
+            val raw = prefs.getString(ENABLED_LANGUAGES, null)
+            if (raw.isNullOrBlank()) return Languages.ALL
+            val codes = raw.split(',').map { it.trim() }.toSet()
+            return Languages.ALL.filter { it.code in codes }.ifEmpty { Languages.ALL }
+        }
+        set(value) {
+            val normalized = Languages.ALL.filter { it in value }
+            if (normalized.isEmpty()) return
+            prefs.edit().putString(ENABLED_LANGUAGES, normalized.joinToString(",") { it.code }).apply()
+        }
+
+    fun isLanguageEnabled(language: Language): Boolean = language in enabledLanguages
+
+    fun setLanguageEnabled(
+        language: Language,
+        enabled: Boolean,
+    ): Boolean {
+        val current = enabledLanguages
+        if (!enabled && current.size <= 1 && language in current) return false
+        val updated =
+            if (enabled) {
+                Languages.ALL.filter { it in current || it == language }
+            } else {
+                current.filter { it != language }
+            }
+        if (updated.isEmpty()) return false
+        enabledLanguages = updated
+        if (this.language !in updated) this.language = updated.first()
+        return true
+    }
+
     var language: Language
-        get() = Languages.byCode(prefs.getString("language", null))
+        get() {
+            val saved = Languages.byCode(prefs.getString("language", null))
+            val enabled = enabledLanguages
+            return if (saved in enabled) saved else enabled.first()
+        }
         set(value) = prefs.edit().putString("language", value.code).apply()
 
     var oneHandMode: String
@@ -118,6 +155,7 @@ class BoardSettings(
     companion object {
         private val THUMB_MODES = setOf("full", "left", "right")
         private val EDGE_MODES = setOf("off", "left", "right")
+        const val ENABLED_LANGUAGES = "enabled_languages"
         const val ACCENT = "accent"
         const val BACKGROUND = "background"
         const val KEYS = "keys"

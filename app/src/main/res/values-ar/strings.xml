@@ -2,6 +2,7 @@
     <!-- Language & dialect names -->
     <string name="language_en">الإنجليزية</string>
     <string name="language_ar">العربية</string>
+    <string name="language_es">الإسبانية</string>
     <string name="languages_and">%1$s و%2$s</string>
     <string name="dialect_jordanian_title">العامّية الأردنية</string>
     <string name="dialect_jordanian_summary">إضافة مفردات محادثة محلية مثل: كيفك، بدي، هسا</string>
@@ -112,6 +113,9 @@
 
     <!-- Settings: Typing -->
     <string name="typing_note">مساعدة عند الحاجة. قواميس مدمجة، مع تعلّم الكلمات التي تكتبها عند السماح بذلك، محفوظة على جهازك فقط.</string>
+    <string name="section_languages">اللغات</string>
+    <string name="language_toggle_summary">%1$s · تظهر على زر الكرة الأرضية</string>
+    <string name="language_last_enabled_summary">يجب إبقاء لغة واحدة على الأقل مفعّلة</string>
     <string name="section_input_assistance">مساعدة الكتابة</string>
     <string name="typing_suggestions_title">اقتراحات الكلمات</string>
     <string name="typing_suggestions_summary">%1$s · اضغط للإكمال</string>

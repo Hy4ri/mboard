@@ -6,6 +6,7 @@ fun Language.localizedName(context: Context): String =
     when (code) {
         "en" -> context.getString(R.string.language_en)
         "ar" -> context.getString(R.string.language_ar)
+        "es" -> context.getString(R.string.language_es)
         else -> name
     }
 

@@ -208,6 +208,9 @@ class MboardService : InputMethodService() {
     }
 
     private fun settingsChanged(key: String?) {
+        if (key == BoardSettings.ENABLED_LANGUAGES && !settings.isLanguageEnabled(language)) {
+            applyLanguage(settings.language)
+        }
         val previous = keyboard ?: return
         if (!isInputViewShown) return // onStartInputView applies hidden-view changes before it is shown again.
         if (visualKey != settings.visualKey()) {
@@ -721,6 +724,10 @@ class MboardService : InputMethodService() {
             privateSessionPackage = null
         }
         fieldPolicy = SuggestionPolicy.classify(info?.inputType ?: 0, info?.imeOptions ?: 0)
+        if (!settings.isLanguageEnabled(language)) {
+            language = settings.language
+            keyboard?.language = language
+        }
         keyboard?.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
         defaultLayout = if (fieldPolicy.numeric) Layout.NUMBER else language.layout
         input.forgetSpace()
@@ -798,7 +805,7 @@ class MboardService : InputMethodService() {
                 updateAuxiliary()
             }
         }
-        if (settings.arabiziSuggestions && requestedLanguage.script == Script.LATIN) {
+        if (settings.arabiziSuggestions && requestedLanguage.arabiziEnabled) {
             words.loadArabizi {
                 if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                     mode == Mode.KEYS && isInputViewShown
@@ -849,9 +856,18 @@ class MboardService : InputMethodService() {
         }
     }
 
-    private fun toggleLanguage() {
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: android.view.inputmethod.InputMethodSubtype?) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        val tag = newSubtype?.languageTag?.substringBefore('-')?.lowercase(Locale.ROOT) ?: return
+        val target = Languages.ALL.firstOrNull { it.code == tag } ?: return
+        if (settings.isLanguageEnabled(target) && target != language) {
+            applyLanguage(target)
+        }
+    }
+
+    private fun applyLanguage(target: Language) {
         input.finishComposing()
-        language = Languages.next(language)
+        language = target
         settings.language = language
         if (defaultLayout != Layout.NUMBER) defaultLayout = language.layout
         keyboard?.capsLocked = false
@@ -863,9 +879,15 @@ class MboardService : InputMethodService() {
                 Mode.EMOJI_SEARCH, Mode.CLIPBOARD_SEARCH -> language.layout
                 else -> defaultLayout
             }
-        if (mode == Mode.KEYS && settings.suggestions) loadWords()
+        if (mode == Mode.KEYS && settings.suggestions && isInputViewShown) loadWords()
         invalidateStripPlan()
         updateAuxiliary()
+    }
+
+    private fun toggleLanguage() {
+        val next = Languages.next(language, settings.enabledLanguages)
+        if (next == language) return
+        applyLanguage(next)
     }
 
     private fun updateCapitalization() {

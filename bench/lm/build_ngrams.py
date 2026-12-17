@@ -38,6 +38,9 @@ OCR_STARTS = {
     'Iot', 'Iong', 'Iate', 'Iast', 'Ieave', 'Iight', 'Iisten', 'Ieft', 'Iearn'
 }
 LATIN_RE = re.compile(r'[A-Za-z]')
+NON_ES_DIACRITIC_RE = re.compile(r'[çãõâêîôûàèìòùÇÃÕÂÊÎÔÛÀÈÌÒÙ]')
+ES_EN_STOP = {'the', 'and', 'you', 'that', 'with', 'this', 'from', 'have', 'what', 'they', 'your', 'are'}
+ES_FUNC_WORDS = {'que', 'de', 'el', 'la', 'en', 'los', 'las', 'por', 'para', 'con', 'una', 'pero', 'como', 'está', 'son', 'del', 'muy', 'más', 'es', 'un', 'no'}
 
 def is_subtitle_junk(s: str, lang: str) -> bool:
     if not s:
@@ -56,6 +59,12 @@ def is_subtitle_junk(s: str, lang: str) -> bool:
         for w in re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)*", s):
             if w in OCR_STARTS:
                 return True
+    elif lang == 'es':
+        if NON_ES_DIACRITIC_RE.search(s):
+            return True
+        toks = re.findall(r'[a-záéíóúüñ]+', s.lower())
+        if sum(1 for t in toks if t in ES_EN_STOP) >= 3 and not any(t in ES_FUNC_WORDS for t in toks):
+            return True
     elif lang in ('ar', 'jo'):
         # Reject Latin letters in Arabic subtitles
         if LATIN_RE.search(s):
@@ -66,8 +75,9 @@ def load_exclusion_lines(repo_dir: str) -> set:
     exclude = set()
     bench_data_dir = os.path.join(repo_dir, 'bench', 'data')
     test_files = [
-        'en_subs.txt', 'ar_subs.txt', 'en_tatoeba.txt',
-        'ar_tatoeba.txt', 'en_chat.txt', 'jo_chat.txt',
+        'en_subs.txt', 'ar_subs.txt', 'es_subs.txt',
+        'en_tatoeba.txt', 'ar_tatoeba.txt', 'es_tatoeba.txt',
+        'en_chat.txt', 'jo_chat.txt', 'es_chat.txt',
         'en_fresh.txt', 'ar_fresh.txt', 'jo_human_fresh.txt',
         'jo_tatoeba_fresh.txt', 'levantine_sister_heldout.txt'
     ]
@@ -376,7 +386,7 @@ def aggregate_stems(input_file: str, vocab: dict[str, int], lang: str, out_dir: 
 
 def main():
     parser = argparse.ArgumentParser(description="Build n-gram tables from OpenSubtitles corpus.")
-    parser.add_argument("--lang", choices=["en", "ar", "jo"], required=True)
+    parser.add_argument("--lang", choices=["en", "ar", "jo", "es"], required=True)
     parser.add_argument("--url", type=str, default="")
     parser.add_argument("--ranges", type=str, default="")
     parser.add_argument("--out-dir", type=str, required=True)

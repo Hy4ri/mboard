@@ -192,6 +192,7 @@ def main():
     ap.add_argument("--en-tables", type=Path, default=None)
     ap.add_argument("--ar-tables", type=Path, default=None)
     ap.add_argument("--jo-tables", type=Path, default=None)
+    ap.add_argument("--es-tables", type=Path, default=None)
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--max-sentences", type=int, default=350000)
@@ -207,13 +208,13 @@ def main():
     corpora = {}
     for lang in langs:
         cfile = corpora_dir / f"{lang}_train.txt"
-        if lang in ("en", "ar"):
+        if lang in ("en", "ar", "es"):
             corpora[lang] = prepare_opus_corpus(lang, cfile, exclude_set, 28_000_000, args.max_sentences + 5000)
         else:
             corpora[lang] = prepare_jo_corpus(cfile, exclude_set)
         print(f"[corpus] {lang}: {corpora[lang]['bytes'] // 1024} KB (sha256={corpora[lang]['sha256'][:12]})", file=sys.stderr)
 
-    table_dirs = {"en": args.en_tables, "ar": args.ar_tables, "jo": args.jo_tables}
+    table_dirs = {"en": args.en_tables, "ar": args.ar_tables, "jo": args.jo_tables, "es": args.es_tables}
     archs = ["ffn", "gru"] if args.prototype else [args.arch]
     results = {"seed": args.seed, "corpora": corpora, "models": {}}
 
@@ -222,7 +223,7 @@ def main():
         total_bytes = 0
         for lang in langs:
             uni = find_unigram(lang, table_dirs[lang])
-            vocab = 32000 if lang in ("en", "ar") else 20000
+            vocab = 32000 if lang in ("en", "ar", "es") else 20000
             subwords = 8192
             dim = 128 if arch == "ffn" else 64
             hidden = 256 if arch == "ffn" else 128

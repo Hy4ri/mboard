@@ -8,7 +8,7 @@ import java.io.*;
 var assets = Path.of(System.getProperty("mboard.assets"));
 var data = Path.of(System.getProperty("mboard.data"));
 var out = new PrintWriter(Files.newBufferedWriter(Path.of(System.getProperty("mboard.output"))));
-for (var code : List.of("en", "ar")) {
+for (var code : List.of("en", "ar", "es")) {
     var language = Languages.INSTANCE.byCode(code);
     var dialect = new LinkedHashMap<String,Long>();
     if (code.equals("ar")) for (var line : Files.readAllLines(assets.resolve("jordanian.tsv"))) {

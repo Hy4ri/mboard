@@ -131,7 +131,7 @@ class StripPlanner(
         if (result.length + suffix.length > MAX_WORD_CHARS) return CaretContext("", CaretStatus.WORD_TOO_LONG)
         val idle = result.isEmpty() && before.lastOrNull()?.isWhitespace() != false && after.firstOrNull()?.isWhitespace() != false
         val beforeWord = before.dropLast(result.length).trimEnd(' ', '\t')
-        val sentenceStart = beforeWord.isEmpty() || beforeWord.last() in ".!?؟\n"
+        val sentenceStart = beforeWord.isEmpty() || beforeWord.last() in ".!?؟¿¡\n"
         // Only the current sentence contributes context; punctuation and line breaks reset it.
         val recent =
             before

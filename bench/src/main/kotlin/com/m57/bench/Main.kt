@@ -14,7 +14,7 @@ import java.util.Random
 /**
  * Replays text through the keyboard's suggestion code and scores it.
  *
- *   --lang en|ar  --sentences FILE  --typos FILE  --dialect  --learning  --arabizi  --limit N  --label NAME  --out DIR
+ *   --lang en|ar|es  --sentences FILE  --typos FILE  --dialect  --learning  --arabizi  --limit N  --label NAME  --out DIR
  *
  * Sentences are typed letter by letter; before each letter the strip is read. A user who taps the
  * word as soon as it shows spends (letters typed + 1 tap); typing it out costs (letters + space).
@@ -34,35 +34,41 @@ fun main(args: Array<String>) {
     val strip = Strip(Context(assets), language, dialect, learning, arabizi = "arabizi" in opts)
     val loadMs = (System.nanoTime() - started) / 1_000_000
 
-    val report = JSONObject()
-    report.put("label", label)
-    report.put("lang", language.code)
-    report.put("dialect", dialect)
-    report.put("learning", learning)
-    if (syntheticTouch) report.put("synthetic_touch_proxy", true)
-    report.put("dictionary_load_ms", loadMs)
+    try {
+        val report = JSONObject()
+        report.put("label", label)
+        report.put("lang", language.code)
+        report.put("dialect", dialect)
+        report.put("learning", learning)
+        if (syntheticTouch) report.put("synthetic_touch_proxy", true)
+        report.put("dictionary_load_ms", loadMs)
 
-    opts["sentences"]?.let { path ->
-        val lines = File(path).readLines().filter { it.isNotBlank() }.take(limit)
-        report.put("sentences", SentenceReplay(strip).run(lines, File(out, "$label.misses.tsv")))
-        report.put("sentences_file", path)
+        opts["sentences"]?.let { path ->
+            val lines = File(path).readLines().filter { it.isNotBlank() }.take(limit)
+            report.put("sentences", SentenceReplay(strip).run(lines, File(out, "$label.misses.tsv")))
+            report.put("sentences_file", path)
+        }
+        opts["typos"]?.let { path ->
+            val rows =
+                File(path)
+                    .readLines()
+                    .drop(1)
+                    .filter { it.isNotBlank() }
+                    .take(limit)
+            val seedFile = File("lm/seeds/words_${language.code}.tsv")
+            val classification =
+                opts["classification-words"]?.let(::File)
+                    ?: if (seedFile.isFile) seedFile else File(assets, "words_${language.code}.tsv")
+            val dictionary = classification.bufferedReader().use { WordDictionary.read(it, language) }
+            report.put("typos", TypoReplay(strip, dictionary, syntheticTouch).run(rows, File(out, "$label.typos.tsv")))
+            report.put("typos_file", path)
+        }
+        File(out, "$label.json").writeText(report.toString(2))
+        println(report.toString(2))
+    } finally {
+        // The dictionary loader thread is not a daemon; close it so the JVM exits.
+        strip.words.close()
     }
-    opts["typos"]?.let { path ->
-        val rows =
-            File(path)
-                .readLines()
-                .drop(1)
-                .filter { it.isNotBlank() }
-                .take(limit)
-        val classification = File(opts["classification-words"] ?: "lm/seeds/words_${language.code}.tsv")
-        val dictionary = classification.bufferedReader().use { WordDictionary.read(it, language) }
-        report.put("typos", TypoReplay(strip, dictionary, syntheticTouch).run(rows, File(out, "$label.typos.tsv")))
-        report.put("typos_file", path)
-    }
-    File(out, "$label.json").writeText(report.toString(2))
-    println(report.toString(2))
-    // The dictionary loader thread is not a daemon; close it so the JVM exits.
-    strip.words.close()
     kotlin.system.exitProcess(0)
 }
 

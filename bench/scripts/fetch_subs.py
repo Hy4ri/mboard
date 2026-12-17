@@ -16,6 +16,7 @@ import zlib
 URL_TEMPLATES = {
     "en": "https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/en.txt.gz",
     "ar": "https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/ar.txt.gz",
+    "es": "https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/es.txt.gz",
 }
 
 # Regex cleaning patterns
@@ -32,6 +33,24 @@ NOTE_SYMBOLS_RE = re.compile(r"[♪♫#\*_~]")
 HARAKAT_TATWEEL_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
 LATIN_RE = re.compile(r"[A-Za-z]")
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+NON_ES_DIACRITIC_RE = re.compile(r"[çãõâêîôûàèìòùÇÃÕÂÊÎÔÛÀÈÌÒÙ]")
+ES_EN_STOP = {"the", "and", "you", "that", "with", "this", "from", "have", "what", "they", "your", "are"}
+ES_FUNC_WORDS = {"que", "de", "el", "la", "en", "los", "las", "por", "para", "con", "una", "pero", "como", "está", "son", "del", "muy", "más", "es", "un", "no"}
+
+def clean_line_es(line: str) -> str | None:
+    cleaned = clean_line_en(line)
+    if not cleaned:
+        return None
+    if NON_ES_DIACRITIC_RE.search(cleaned):
+        return None
+    if not LATIN_RE.search(cleaned):
+        return None
+    toks = [re.sub(r"^[^a-záéíóúüñ]+|[^a-záéíóúüñ]+$", "", w.lower()) for w in cleaned.split()]
+    en_hits = sum(1 for t in toks if t in ES_EN_STOP)
+    es_hits = sum(1 for t in toks if t in ES_FUNC_WORDS)
+    if en_hits >= 3 and es_hits == 0:
+        return None
+    return cleaned
 
 def clean_line_en(line: str) -> str | None:
     line = HTML_TAG_RE.sub(" ", line)
@@ -130,7 +149,7 @@ def fetch_and_extract(lang: str, offset: int, length: int, raw_cache_path: str):
 
 def main():
     parser = argparse.ArgumentParser(description="Fetch and clean subtitle sentences from OPUS mono corpus.")
-    parser.add_argument("--lang", choices=["en", "ar"], required=True, help="Language code ('en' or 'ar')")
+    parser.add_argument("--lang", choices=["en", "ar", "es"], required=True, help="Language code ('en', 'ar', or 'es')")
     parser.add_argument("--offset", type=int, default=125_000_000, help="Compressed byte offset start (default: 125 MB)")
     parser.add_argument("--length", type=int, default=25_000_000, help="Compressed byte length to read past offset (default: 25 MB)")
     parser.add_argument("--lines", type=int, default=8000, help="Number of sampled lines to output (default: 8000)")
@@ -142,7 +161,7 @@ def main():
 
     raw_text = fetch_and_extract(args.lang, args.offset, args.length, raw_cache_path)
 
-    clean_fn = clean_line_en if args.lang == "en" else clean_line_ar
+    clean_fn = {"en": clean_line_en, "ar": clean_line_ar, "es": clean_line_es}[args.lang]
 
     seen = set()
     cleaned_lines = []

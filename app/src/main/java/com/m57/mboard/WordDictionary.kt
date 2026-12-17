@@ -305,7 +305,7 @@ class WordDictionary private constructor(
      * phonetic misspellings (e.g. fone -> phone, buitfull -> beautiful, cricit -> cricket).
      */
     private val phoneticIndex: Map<String, List<Entry>> by lazy {
-        if (language.script != Script.LATIN) return@lazy emptyMap()
+        if (!language.englishPhonetics) return@lazy emptyMap()
         val map = HashMap<String, MutableList<Entry>>(16_384)
         for (entry in entries) {
             if (entry.hidden || entry.isDialectOnly || entry.frequency < PHONETIC_MIN_FREQ) continue
@@ -324,7 +324,7 @@ class WordDictionary private constructor(
         word: String,
         limit: Int,
     ): List<Candidate> {
-        if (language.script != Script.LATIN || limit <= 0 || word.length !in 4..32) return emptyList()
+        if (!language.englishPhonetics || limit <= 0 || word.length !in 4..32) return emptyList()
         if (word.drop(1).any { it.isUpperCase() }) return emptyList()
         val normalized = normalize(word, language) ?: return emptyList()
         if (normalized.length !in 4..32 || normalized.any { it !in 'a'..'z' }) return emptyList()
@@ -417,8 +417,8 @@ class WordDictionary private constructor(
         }
         val firstChar = typed[0]
         val buckets =
-            if (includeFirstLetterNeighbors && language.script == Script.LATIN) {
-                val neighbors = FIRST_LETTER_CONFUSIONS[firstChar].orEmpty().take(3)
+            if (includeFirstLetterNeighbors && language.firstLetterConfusions.isNotEmpty()) {
+                val neighbors = language.firstLetterConfusions[firstChar].orEmpty().take(3)
                 buildList(1 + neighbors.size) {
                     add(firstChar.toString())
                     for (n in neighbors) add(n.toString())
@@ -436,7 +436,7 @@ class WordDictionary private constructor(
         if (useAsciiMask) {
             for (i in 0 until typed.length) {
                 val c = typed[i]
-                if (c in 'a'..'z') typedMask = typedMask or (1 shl (c - 'a'))
+                if (c in 'a'..'z') typedMask = typedMask or (1 shl (c - 'a')) else if (c == 'ñ') typedMask = typedMask or (1 shl 26)
             }
         }
         for (bucketIdx in buckets.indices) {
@@ -462,7 +462,7 @@ class WordDictionary private constructor(
                     var wordMask = 0
                     for (k in 0 until m) {
                         val c = entry.normalized[k]
-                        if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a'))
+                        if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a')) else if (c == 'ñ') wordMask = wordMask or (1 shl 26)
                     }
                     if (Integer.bitCount(typedMask and wordMask.inv()) > maxDist) continue
                 }
@@ -551,13 +551,15 @@ class WordDictionary private constructor(
         }
 
         if (language.script == Script.LATIN) {
-            // Adjacent substitution: 0.8
+            // Adjacent substitution: 0.8 (plus low-cost paired letters such as n <-> ñ)
             for (i in 0 until n) {
                 val orig = buf[i]
+                val paired = language.letterPairs[orig]
                 for (c in language.alphabet) {
-                    if (c != orig && language.adjacent(orig, c)) {
+                    if (c != orig && (language.adjacent(orig, c) || c == paired)) {
                         buf[i] = c
-                        out += String(buf, 0, n) to language.typoWeight(orig, c)
+                        val weight = if (c == paired && !language.adjacent(orig, c)) 0.85 else language.typoWeight(orig, c)
+                        out += String(buf, 0, n) to weight
                     }
                 }
                 buf[i] = orig
@@ -670,10 +672,47 @@ class WordDictionary private constructor(
         val tier: EditTier = EditTier.ONE_EDIT_ADJACENT,
     )
 
+    /** Surface spelling variants sharing a folded Latin key (e.g. esta -> está) for strip-only context scoring. */
+    fun spellingVariants(word: String): List<String> {
+        if (!language.foldDiacritics || word.isEmpty()) return emptyList()
+        val lower = word.lowercase(Locale.ROOT)
+        val normalized = normalize(word, language) ?: return emptyList()
+        val group = spellings[normalized] ?: return emptyList()
+        if (group.size <= 1 && group.firstOrNull()?.original == lower) return emptyList()
+        return group.mapNotNull { variant -> variant.original.takeIf { it != lower } }
+    }
+
+    /**
+     * Conservative accent restoration for Latin diacritic-folding languages (e.g. tambien -> también).
+     * Never strips a deliberately typed accent and never auto-replaces explicit minimal pairs or
+     * words where the unaccented form is genuinely competitive (esta/está, mas/más, hablo/habló).
+     */
+    private fun latinAccentReading(word: String): String? {
+        if (!language.foldDiacritics || word.length !in 2..32) return null
+        if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return null
+        val lower = word.lowercase(Locale.ROOT)
+        if (lower in language.keepAsTyped || lower in language.confusions) return null
+        if (lower.any { it in LATIN_DIACRITICS }) return null
+        val normalized = normalize(word, language) ?: return null
+        val group = spellings[normalized] ?: return null
+        val top = group.first()
+        if (top.original == lower) return null
+        val typedFreq = originals[lower] ?: 0L
+        val rival = group.firstOrNull { it !== top && it.original != lower }?.frequency ?: 0L
+        return if (top.frequency >= 300L && top.frequency >= 12 * typedFreq && top.frequency >= 3 * rival) {
+            top.original
+        } else {
+            null
+        }
+    }
+
     /** Keep lexical eligibility here; the contextual engine makes the automatic-edit decision. */
     internal fun latinReadings(word: String): List<CorrectionReading> {
         val lower = word.lowercase(Locale.ROOT)
         language.contractions[lower]?.let {
+            return listOf(CorrectionReading(it, 1.0, EditTier.EXACT_CONTRACTION))
+        }
+        latinAccentReading(word)?.let {
             return listOf(CorrectionReading(it, 1.0, EditTier.EXACT_CONTRACTION))
         }
         val options = correctionOptions(word)
@@ -714,11 +753,13 @@ class WordDictionary private constructor(
         }
         for (i in 0 until n) {
             val orig = lower[i]
+            val paired = language.letterPairs[orig]
             for (c in language.alphabet) {
                 if (c != orig) {
                     val weight =
                         when {
                             language.adjacent(orig, c) -> 0.9
+                            c == paired -> 0.85
                             orig in VOWELS && c in VOWELS -> 0.4
                             else -> 0.15
                         }
@@ -845,6 +886,7 @@ class WordDictionary private constructor(
     private fun latinCorrection(word: String): String? {
         val lower = word.lowercase(Locale.ROOT)
         language.contractions[lower]?.let { return it }
+        latinAccentReading(word)?.let { return it }
         if (word.length < 3 || word.length > 32) return null
         // A typed apostrophe is deliberate (he's, i've); the list has no apostrophe forms, so edits would mangle them.
         if (word.any { !it.isLetter() }) return null
@@ -880,11 +922,13 @@ class WordDictionary private constructor(
         // Substitution
         for (i in 0 until n) {
             val orig = lower[i]
+            val paired = language.letterPairs[orig]
             for (c in language.alphabet) {
                 if (c != orig) {
                     val weight =
                         when {
                             language.adjacent(orig, c) -> 0.9
+                            c == paired -> 0.85
                             orig in VOWELS && c in VOWELS -> 0.4
                             else -> 0.15
                         }
@@ -957,8 +1001,8 @@ class WordDictionary private constructor(
             val entry = exact[text]?.takeUnless { it.hidden || it.isDialectOnly } ?: return null
             val floor =
                 when (text.length) {
-                    1 -> if (text == "a" || text == "i") SPLIT_MIN_SINGLE else return null
-                    2 -> if (text in SPLIT_SHORT_WORDS) SPLIT_MIN_SHORT else return null
+                    1 -> if (text in language.splitSingleWords) SPLIT_MIN_SINGLE else return null
+                    2 -> if (text in language.splitShortWords) SPLIT_MIN_SHORT else return null
                     else -> SPLIT_MIN_HALF
                 }
             return entry.takeIf { it.frequency >= floor }
@@ -988,7 +1032,7 @@ class WordDictionary private constructor(
     /** Observed full words with a missing letter or one displaced letter: choices, not forced guesses. */
     fun manualAlternatives(word: String): List<Candidate> {
         if (language.script != Script.LATIN || word.length !in 4..12 || word.any { !it.isLetter() }) return emptyList()
-        val lower = word.lowercase(Locale.ROOT)
+        val lower = normalize(word, language) ?: return emptyList()
         if (lower in language.keepAsTyped || lower in language.contractions || exact.containsKey(lower)) return emptyList()
         synchronized(alternativeCache) { alternativeCache[lower]?.let { return it } }
         val candidates = HashMap<String, Candidate>()
@@ -1061,7 +1105,11 @@ class WordDictionary private constructor(
             (
                 exact.containsKey(normalized.dropLast(1)) ||
                     (normalized.endsWith("es") && exact.containsKey(normalized.dropLast(2))) ||
-                    (normalized.endsWith("ies") && exact.containsKey(normalized.dropLast(3) + "y"))
+                    if (language.foldDiacritics) {
+                        normalized.endsWith("ces") && exact.containsKey(normalized.dropLast(3) + "z")
+                    } else {
+                        normalized.endsWith("ies") && exact.containsKey(normalized.dropLast(3) + "y")
+                    }
             )
 
     private inline fun forEachRestrictedEdit(
@@ -1686,63 +1734,6 @@ class WordDictionary private constructor(
             return sb.toString()
         }
 
-        /** Bounded phonetic and horizontal QWERTY first-letter confusion buckets (max 3 scanned). */
-        private val FIRST_LETTER_CONFUSIONS: Map<Char, List<Char>> =
-            mapOf(
-                'a' to listOf('e', 'o', 's'),
-                'b' to listOf('v', 'n', 'p'),
-                'c' to listOf('k', 's', 'x'),
-                'd' to listOf('s', 'f', 't'),
-                'e' to listOf('i', 'a', 'r'),
-                'f' to listOf('p', 'g', 'd'),
-                'g' to listOf('j', 'h', 'f'),
-                'h' to listOf('g', 'j', 'w'),
-                'i' to listOf('e', 'y', 'o'),
-                'j' to listOf('g', 'h', 'k'),
-                'k' to listOf('c', 'j', 'l'),
-                'l' to listOf('k', 'o', 'r'),
-                'm' to listOf('n', 'b'),
-                'n' to listOf('k', 'm', 'b'),
-                'o' to listOf('a', 'i', 'p'),
-                'p' to listOf('f', 'o', 'b'),
-                'q' to listOf('k', 'w', 'c'),
-                'r' to listOf('w', 't', 'e'),
-                's' to listOf('c', 'z', 'a'),
-                't' to listOf('r', 'y', 'd'),
-                'u' to listOf('o', 'i', 'y'),
-                'v' to listOf('b', 'c', 'f'),
-                'w' to listOf('r', 'q', 'e'),
-                'x' to listOf('z', 'c', 's'),
-                'y' to listOf('i', 't', 'u'),
-                'z' to listOf('s', 'x', 'a'),
-            )
-
-        /** The only 2-letter halves a split may use; fragments such as th, ha, ya, em are not words here. */
-        private val SPLIT_SHORT_WORDS =
-            setOf(
-                "an",
-                "in",
-                "on",
-                "of",
-                "to",
-                "it",
-                "is",
-                "at",
-                "be",
-                "me",
-                "my",
-                "we",
-                "he",
-                "so",
-                "no",
-                "do",
-                "go",
-                "up",
-                "us",
-                "or",
-                "as",
-                "by",
-            )
         private const val SPLIT_MIN_HALF = 3000L
         private const val SPLIT_MIN_SHORT = 100_000L
         private const val SPLIT_MIN_SINGLE = 1_000_000L
@@ -1981,6 +1972,20 @@ class WordDictionary private constructor(
                     spellings.getOrPut(looseKey(entry.normalized)) { ArrayList() } += Spelling(entry.original, entry.frequency)
                 }
                 spellings.values.forEach { group -> group.sortByDescending { it.frequency } }
+            } else if (language.foldDiacritics) {
+                for (entry in fileEntries) {
+                    if (entry.hidden || entry.original in language.misspellings) continue
+                    val surface = entry.original.lowercase(Locale.ROOT)
+                    originals.merge(surface, entry.frequency, ::maxOf)
+                    val group = spellings.getOrPut(entry.normalized) { ArrayList() }
+                    val existing = group.indexOfFirst { it.original == surface }
+                    if (existing >= 0) {
+                        if (entry.frequency > group[existing].frequency) group[existing] = Spelling(surface, entry.frequency)
+                    } else {
+                        group += Spelling(surface, entry.frequency)
+                    }
+                }
+                spellings.values.forEach { group -> group.sortByDescending { it.frequency } }
             }
 
             val mergedMap = HashMap<String, Entry>(fileEntries.size + dialect.size)
@@ -2067,7 +2072,9 @@ class WordDictionary private constructor(
                     }
                 }
                 exact[entry.normalized] = entry
-                if (language.script == Script.LATIN) originals.merge(entry.original, entry.frequency, ::maxOf)
+                if (language.script == Script.LATIN && !language.foldDiacritics) {
+                    originals.merge(entry.original, entry.frequency, ::maxOf)
+                }
             }
 
             val common = ArrayList<Entry>(3)
@@ -2093,15 +2100,36 @@ class WordDictionary private constructor(
         }
 
         // Change together with compileWords.normalizeWord in app/build.gradle.kts.
+        private const val LATIN_DIACRITICS = "áéíóúü"
+
         private fun normalize(
             value: String,
             language: Language,
         ): String? {
             if (language.script == Script.LATIN) {
-                val result = value.lowercase(Locale.ROOT)
+                val lower = value.lowercase(Locale.ROOT)
                 val letters = language.alphabet
+                val result =
+                    if (!language.foldDiacritics) {
+                        lower
+                    } else {
+                        buildString(lower.length) {
+                            lower.forEach { ch ->
+                                append(
+                                    when (ch) {
+                                        'á' -> 'a'
+                                        'é' -> 'e'
+                                        'í' -> 'i'
+                                        'ó' -> 'o'
+                                        'ú', 'ü' -> 'u'
+                                        else -> ch
+                                    },
+                                )
+                            }
+                        }
+                    }
                 return if (result.isNotEmpty() && result.first() in letters && result.last() in letters &&
-                    result.all { it in letters || it == '\'' }
+                    result.all { it in letters || (!language.foldDiacritics && it == '\'') }
                 ) {
                     result
                 } else {

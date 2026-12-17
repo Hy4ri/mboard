@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 OPUS=https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono
-mkdir -p out_ar out_en out_jo
+mkdir -p out_ar out_en out_jo out_es
 python3 -I prepare_shami_holdout.py
 python3 -I fetch_298.py
 # Preserve Jordanian:synthetic 3:1; sister weight is 0.5 relative to synthetic.
@@ -13,3 +13,4 @@ python3 -I build_ngrams.py --lang jo --out-dir out_jo --min-next-total 6 --min-c
 # Serialize the large builds: Arabic alone peaks around 5 GB RAM.
 python3 -I build_ngrams.py --lang ar --url "$OPUS/ar.txt.gz" --ranges 0:125000000,145000000:400000000 --out-dir out_ar > out_ar/build.log 2>&1
 python3 -I build_ngrams.py --lang en --url "$OPUS/en.txt.gz" --ranges 0:125000000,150000000:325000000 --out-dir out_en > out_en/build.log 2>&1
+python3 -I build_ngrams.py --lang es --url "$OPUS/es.txt.gz" --ranges 0:125000000,150000000:325000000 --out-dir out_es > out_es/build.log 2>&1

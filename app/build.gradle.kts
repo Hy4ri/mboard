@@ -98,24 +98,43 @@ val compileTables = tasks.register("compileTables") {
 android.sourceSets.getByName("main").assets.directories.add(compiledTables.get().asFile.path)
 tasks.named("preBuild").configure { dependsOn(compileTables) }
 // Do not ship both representations of these tables.
-android.androidResources.ignoreAssetsPatterns.addAll(listOf("next_en.tsv", "next_ar.tsv", "context_en.tsv", "context_ar.tsv", "jordanian_next.tsv"))
+android.androidResources.ignoreAssetsPatterns.addAll(listOf("next_en.tsv", "next_ar.tsv", "next_es.tsv", "context_en.tsv", "context_ar.tsv", "context_es.tsv", "jordanian_next.tsv"))
 // Keep neural LM binaries uncompressed so AssetManager.openFd() can mmap them zero-copy.
-android.androidResources.noCompress.addAll(listOf("rerank_en.bin", "rerank_ar.bin", "rerank_jo.bin"))
+android.androidResources.noCompress.addAll(listOf("rerank_en.bin", "rerank_ar.bin", "rerank_jo.bin", "rerank_es.bin"))
 
 val compileWords = tasks.register("compileWords") {
-    val sources = fileTree("src/main/assets") { include("words_en.tsv", "words_ar.tsv") }
+    val sources = fileTree("src/main/assets") { include("words_en.tsv", "words_ar.tsv", "words_es.tsv") }
     val destination = layout.buildDirectory.dir("generated/wordAssets").get().asFile
     inputs.files(sources)
     outputs.dir(destination)
     doLast {
         destination.mkdirs()
-        // Change together with WordDictionary.normalize. English alphabet: Languages.ENGLISH.alphabet.
-        fun normalizeWord(value: String, latin: Boolean): String? {
+        // Change together with WordDictionary.normalize.
+        fun normalizeWord(value: String, latin: Boolean, foldDiacritics: Boolean): String? {
             if (latin) {
-                val result = value.lowercase(Locale.ROOT)
-                val letters = "abcdefghijklmnopqrstuvwxyz"
+                val lower = value.lowercase(Locale.ROOT)
+                val letters = if (foldDiacritics) "abcdefghijklmnñopqrstuvwxyz" else "abcdefghijklmnopqrstuvwxyz"
+                val result =
+                    if (!foldDiacritics) {
+                        lower
+                    } else {
+                        buildString(lower.length) {
+                            lower.forEach { ch ->
+                                append(
+                                    when (ch) {
+                                        'á' -> 'a'
+                                        'é' -> 'e'
+                                        'í' -> 'i'
+                                        'ó' -> 'o'
+                                        'ú', 'ü' -> 'u'
+                                        else -> ch
+                                    },
+                                )
+                            }
+                        }
+                    }
                 return if (result.isNotEmpty() && result.first() in letters && result.last() in letters &&
-                    result.all { it in letters || it == '\'' }) result else null
+                    result.all { it in letters || (!foldDiacritics && it == '\'') }) result else null
             }
             val result = buildString(value.length) {
                 value.forEach { char ->
@@ -134,12 +153,14 @@ val compileWords = tasks.register("compileWords") {
         }
         sources.forEach { source ->
             data class Word(val original: String, val normalized: String, val frequency: Long)
+            val isLatin = source.name != "words_ar.tsv"
+            val foldDiacritics = source.name == "words_es.tsv"
             val words = source.useLines { lines -> lines.mapNotNull { line ->
                 val tab = line.indexOf('\t')
                 if (tab <= 0) return@mapNotNull null
                 val original = line.substring(0, tab)
                 val frequency = line.substring(tab + 1).trim().toLongOrNull() ?: return@mapNotNull null
-                val normalized = normalizeWord(original, source.name == "words_en.tsv") ?: return@mapNotNull null
+                val normalized = normalizeWord(original, isLatin, foldDiacritics) ?: return@mapNotNull null
                 Word(original, normalized, frequency)
             }.toList() }
             DataOutputStream(BufferedOutputStream(FileOutputStream(File(destination, source.name + ".bin")))).use { stream ->
@@ -150,7 +171,7 @@ val compileWords = tasks.register("compileWords") {
                 }
                 stream.writeInt(0x4d425732)
                 stream.writeInt(words.size)
-                val ordered = if (source.name == "words_en.tsv") words.sortedBy { it.normalized } else words
+                val ordered = if (isLatin) words.sortedBy { it.normalized } else words
                 ordered.forEach { word ->
                     text(word.original)
                     text(if (word.normalized == word.original) "" else word.normalized)
@@ -184,4 +205,4 @@ val compileWords = tasks.register("compileWords") {
 }
 android.sourceSets.getByName("main").assets.directories.add(layout.buildDirectory.dir("generated/wordAssets").get().asFile.path)
 tasks.named("preBuild").configure { dependsOn(compileWords) }
-android.androidResources.ignoreAssetsPatterns.addAll(listOf("words_en.tsv", "words_ar.tsv"))
+android.androidResources.ignoreAssetsPatterns.addAll(listOf("words_en.tsv", "words_ar.tsv", "words_es.tsv"))
