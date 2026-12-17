@@ -541,21 +541,63 @@ class WordSuggestions(
         if (language.script == Script.ARABIC) return model.dictionary.correction(word)
         val options = model.dictionary.latinReadings(word)
         if (options.isEmpty()) return null
-        if (options.size == 1) return options.first().word
+        val tier = options[0].tier
+        if (tier == WordDictionary.EditTier.EXACT_CONTRACTION) return options[0].word
+        if (tier == WordDictionary.EditTier.ONE_EDIT_ADJACENT && options.size == 1) return options[0].word
         val scores = options.map { ln(scorer.probability(it.word, includeUserWords = false)) + ln(it.channelWeight) }
-        val neutralWinner = confidentCorrection(scores)
-        if (evidence == null) return neutralWinner?.let { options[it].word }
-        val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
-        val touchWinner = confidentCorrection(touchScores) ?: return null
-        if (neutralWinner != null) {
-            return if (touchWinner == neutralWinner) options[neutralWinner].word else null
-        }
-        // Touch can break a genuine neighbor tie among already-eligible options, never force an unrelated word.
-        val bestNeutral = scores.max()
-        return if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) options[touchWinner].word else null
+        val minGap =
+            when (tier) {
+                WordDictionary.EditTier.ONE_EDIT_ADJACENT -> CORRECTION_LOG_GAP
+
+                WordDictionary.EditTier.ONE_EDIT_DISTANT,
+                WordDictionary.EditTier.TWO_EDIT_RESTRICTED,
+                -> CORRECTION_LOG_GAP_DISTANT
+
+                WordDictionary.EditTier.EXACT_CONTRACTION -> 0.0
+            }
+        val minFreq =
+            when (tier) {
+                WordDictionary.EditTier.ONE_EDIT_DISTANT -> DISTANT_CORRECTION_MIN_FREQ
+                WordDictionary.EditTier.TWO_EDIT_RESTRICTED -> TWO_EDIT_CORRECTION_MIN_FREQ
+                else -> 0L
+            }
+        val neutralWinner =
+            if (options.size == 1) {
+                0
+            } else {
+                confidentCorrection(scores, minGap)
+            }
+        val chosenIndex =
+            if (evidence == null) {
+                neutralWinner
+            } else {
+                val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+                val touchWinner = if (options.size == 1) 0 else confidentCorrection(touchScores, minGap)
+                when {
+                    touchWinner == null -> {
+                        null
+                    }
+
+                    neutralWinner != null -> {
+                        if (touchWinner == neutralWinner) neutralWinner else null
+                    }
+
+                    else -> {
+                        val bestNeutral = scores.max()
+                        if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) touchWinner else null
+                    }
+                }
+            } ?: return null
+        val winner = options[chosenIndex]
+        if (minFreq > 0L && model.dictionary.frequency(winner.word) < minFreq) return null
+        if (tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED && winner.channelWeight < TWO_EDIT_MIN_WEIGHT) return null
+        return winner.word
     }
 
-    private fun confidentCorrection(scores: List<Double>): Int? {
+    private fun confidentCorrection(
+        scores: List<Double>,
+        minGap: Double = CORRECTION_LOG_GAP,
+    ): Int? {
         var winner = 0
         var runner = Double.NEGATIVE_INFINITY
         for (i in 1 until scores.size) {
@@ -567,7 +609,7 @@ class WordSuggestions(
                 runner = score
             }
         }
-        return winner.takeIf { scores[winner] - runner >= CORRECTION_LOG_GAP }
+        return winner.takeIf { scores[winner] - runner >= minGap }
     }
 
     fun likelyIntended(
@@ -992,13 +1034,27 @@ class WordSuggestions(
             }
         }
 
-        // Original substring rules supply manual choices only when exact and one-edit lookup fail.
-        if (language.script == Script.LATIN && exactCandidates.isEmpty() && fuzzyCandidates.isEmpty()) {
+        // Linguistic substring rules, phonetic skeleton, and distant 1/2-edit readings supply strip-only
+        // phonetic/typo choices whenever no strong literal completion exists (never forcing auto-correction).
+        if (language.script == Script.LATIN && typed.length >= 4 &&
+            model.dictionary.frequency(typed) == 0L && exactCandidates.none { it.score >= 300.0 }
+        ) {
             for (c in model.dictionary.ruleCompletions(typed, model.misspellRules, 4)) {
                 val frequency = model.dictionary.frequency(c.word)
                 val weight = c.score / maxOf(1L, frequency)
                 val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
-                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - RULE_COST)
+            }
+            for (c in model.dictionary.phoneticCompletions(typed, 4)) {
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                val lenPenalty = 0.55 * kotlin.math.abs(typed.length - c.word.length)
+                consider(c.word, ln(scorer.probability(c.word)) + touchBonus - PHONETIC_STRIP_COST - lenPenalty)
+            }
+            for (r in model.dictionary.latinDistantReadings(typed)) {
+                val touchBonus = evidence?.logWeight(typed, r.word) ?: 0.0
+                val tierCost =
+                    if (r.tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED) 2 * FUZZY_COST else DISTANT_STRIP_COST
+                consider(r.word, ln(scorer.probability(r.word)) + ln(r.channelWeight) + touchBonus - tierCost)
             }
         }
 
@@ -1044,15 +1100,23 @@ class WordSuggestions(
         if (language.script == Script.LATIN && exactWords.isEmpty() && scores.isNotEmpty() &&
             scores.keys.none { model.dictionary.frequency(it) > 1L }
         ) {
-            for (c in model.dictionary.distantCompletions(typed, 6, dialect, minFrequency = 300L)) {
+            for (c in model.dictionary.distantCompletions(typed, 6, dialect, minFrequency = 300L, includeFirstLetterNeighbors = true)) {
                 consider(c.word, ln(scorer.probability(c.word)) - 2 * FUZZY_COST)
             }
         }
 
-        // 4. Nothing matched at all: a long word with two slips still gets its likely target.
+        // 4. Nothing matched at all: a long word with two slips (or a phonetic/QWERTY first-letter slip)
+        // still gets its likely target in the strip.
         if (scores.keys.none { candidateKey(it) != candidateKey(typed) }) {
             // Already ordered closest first, then most frequent.
-            model.dictionary.distantCompletions(typed, 3, dialect).forEachIndexed { index, c ->
+            val distant =
+                model.dictionary.distantCompletions(
+                    typed,
+                    3,
+                    dialect,
+                    includeFirstLetterNeighbors = language.script == Script.LATIN,
+                )
+            distant.forEachIndexed { index, c ->
                 scores[c.word] = -index.toDouble()
             }
         }
@@ -1276,6 +1340,10 @@ class WordSuggestions(
         const val BETA = 3.0
         const val DIALECT_BETA = 3.0
         val CORRECTION_LOG_GAP = ln(3.0)
+        val CORRECTION_LOG_GAP_DISTANT = ln(6.0)
+        const val DISTANT_CORRECTION_MIN_FREQ = 10_000L
+        const val TWO_EDIT_CORRECTION_MIN_FREQ = 120_000L
+        const val TWO_EDIT_MIN_WEIGHT = 0.12
         const val TOUCH_TIE_BREAK_MARGIN = 0.75
         const val REPEAT_MIN_SHARE = 0.02
         const val LEARNED_BETA = 3.0
@@ -1285,6 +1353,9 @@ class WordSuggestions(
 
         /** Log-probability cost of reading the prefix as a typo or behind a clitic. */
         const val FUZZY_COST = 1.5
+        const val RULE_COST = 0.7
+        const val PHONETIC_STRIP_COST = 3.0
+        const val DISTANT_STRIP_COST = 2.2
         const val CONFUSION_COST = 1.0
         const val CONFUSION_PROMOTE_RATIO = 1.5
         const val STRAY_COST = 3.0

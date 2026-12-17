@@ -301,6 +301,49 @@ class WordDictionary private constructor(
     }
 
     /**
+     * Lazy O(1) English phonetic skeleton index for strip-only recovery of vowel-garbled and
+     * phonetic misspellings (e.g. fone -> phone, buitfull -> beautiful, cricit -> cricket).
+     */
+    private val phoneticIndex: Map<String, List<Entry>> by lazy {
+        if (language.script != Script.LATIN) return@lazy emptyMap()
+        val map = HashMap<String, MutableList<Entry>>(16_384)
+        for (entry in entries) {
+            if (entry.hidden || entry.isDialectOnly || entry.frequency < PHONETIC_MIN_FREQ) continue
+            val norm = entry.normalized
+            if (norm.length < 4 || norm.any { it !in 'a'..'z' }) continue
+            val key = phoneticKey(norm)
+            if (key.length < 2) continue
+            val bucket = map.getOrPut(key) { ArrayList(4) }
+            insertBestEntry(bucket, entry, 4)
+        }
+        map
+    }
+
+    /** Strip-only phonetic matches sharing the English consonant skeleton; never used for auto-correction. */
+    fun phoneticCompletions(
+        word: String,
+        limit: Int,
+    ): List<Candidate> {
+        if (language.script != Script.LATIN || limit <= 0 || word.length !in 4..32) return emptyList()
+        if (word.drop(1).any { it.isUpperCase() }) return emptyList()
+        val normalized = normalize(word, language) ?: return emptyList()
+        if (normalized.length !in 4..32 || normalized.any { it !in 'a'..'z' }) return emptyList()
+        if (normalized in language.keepAsTyped || exact.containsKey(normalized)) return emptyList()
+        val key = phoneticKey(normalized)
+        if (key.length < 2) return emptyList()
+        val bucket = phoneticIndex[key] ?: return emptyList()
+        val out = ArrayList<Candidate>(minOf(limit, bucket.size))
+        for (entry in bucket) {
+            if (entry.normalized == normalized) continue
+            // Bound length divergence so wildly different words sharing a short skeleton stay out.
+            if (kotlin.math.abs(entry.normalized.length - normalized.length) > maxOf(3, normalized.length / 2)) continue
+            out.add(Candidate(entry.original, entry.frequency.toDouble()))
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    /**
      * Suggestion-only candidates generated from common English orthographic rewrite rules.
      * Evaluated when exact and fuzzy prefix matches are absent. Not used for auto-correction.
      */
@@ -310,12 +353,12 @@ class WordDictionary private constructor(
         limit: Int,
     ): List<Candidate> {
         if (language.script != Script.LATIN || limit <= 0) return emptyList()
-        if (word.length !in 5..32) return emptyList()
+        if (word.length !in 4..32) return emptyList()
         // Reject uppercase letters after the first character (allow sentence-initial caps if normalize handles)
         if (word.drop(1).any { it.isUpperCase() }) return emptyList()
         val normalized = normalize(word, language) ?: return emptyList()
         // Must be all lowercase-safe letters
-        if (normalized.length !in 5..32 || normalized.any { !it.isLowerCase() || it !in language.alphabet }) return emptyList()
+        if (normalized.length !in 4..32 || normalized.any { !it.isLowerCase() || it !in language.alphabet }) return emptyList()
         if (normalized in language.keepAsTyped) return emptyList()
         if (exact.containsKey(normalized)) return emptyList()
         if (normalized in language.contractions || normalized in language.contractionHints) return emptyList()
@@ -344,6 +387,7 @@ class WordDictionary private constructor(
         val limit: Int,
         val dialect: Boolean,
         val minFrequency: Long,
+        val includeFirstLetterNeighbors: Boolean,
     )
 
     private val distantCache =
@@ -353,23 +397,35 @@ class WordDictionary private constructor(
 
     /**
      * Last resort for a long word with two slips (definatly → definitely): words sharing the first letter
-     * whose start is within two edits of [prefix]. Closer matches always beat more frequent ones.
+     * (or bounded phonetic/QWERTY first-letter neighbors when requested) whose start is within two edits
+     * of [prefix]. Closer matches always beat more frequent ones.
      */
     fun distantCompletions(
         prefix: String,
         limit: Int,
         dialect: Boolean,
         minFrequency: Long = 0L,
+        includeFirstLetterNeighbors: Boolean = false,
     ): List<Candidate> {
-        if (prefix.length < 5 || prefix.length > 32 || limit <= 0) return emptyList()
+        val minLen = if (includeFirstLetterNeighbors) 4 else 5
+        if (prefix.length < minLen || prefix.length > 32 || limit <= 0) return emptyList()
         val typed = normalize(prefix, language) ?: return emptyList()
-        if (typed.length < 5) return emptyList()
-        val key = DistantKey(typed, limit, dialect, minFrequency)
+        if (typed.length < minLen) return emptyList()
+        val key = DistantKey(typed, limit, dialect, minFrequency, includeFirstLetterNeighbors)
         synchronized(distantCache) {
             distantCache[key]?.let { return it }
         }
-        val first = typed.substring(0, 1)
-        var index = entries.binarySearchBy(first) { it.normalized }.let { if (it < 0) -it - 1 else it }
+        val firstChar = typed[0]
+        val buckets =
+            if (includeFirstLetterNeighbors && language.script == Script.LATIN) {
+                val neighbors = FIRST_LETTER_CONFUSIONS[firstChar].orEmpty().take(3)
+                buildList(1 + neighbors.size) {
+                    add(firstChar.toString())
+                    for (n in neighbors) add(n.toString())
+                }
+            } else {
+                listOf(firstChar.toString())
+            }
         val byDistance = Array(MAX_DISTANCE) { ArrayList<Candidate>(limit) }
         val bufSize = typed.length + MAX_DISTANCE + 2
         val buf0 = IntArray(bufSize)
@@ -383,31 +439,37 @@ class WordDictionary private constructor(
                 if (c in 'a'..'z') typedMask = typedMask or (1 shl (c - 'a'))
             }
         }
-        while (index < entries.size) {
-            val entry = entries[index++]
-            if (!entry.normalized.startsWith(first)) break
-            if ((!dialect && entry.isDialectOnly) || entry.hidden || entry.frequency < minFrequency) continue
-            val dist1Full = byDistance[0].size == limit
-            if (dist1Full && entry.frequency.toDouble() <= byDistance[0][limit - 1].score) continue
-            val maxDist =
-                if (dist1Full || (byDistance[1].size == limit && entry.frequency.toDouble() <= byDistance[1][limit - 1].score)) {
-                    1
-                } else {
-                    MAX_DISTANCE
+        for (bucketIdx in buckets.indices) {
+            val first = buckets[bucketIdx]
+            val isNeighborBucket = bucketIdx > 0
+            val bucketMinFreq = if (isNeighborBucket) maxOf(minFrequency, 1_000L) else minFrequency
+            var index = entries.binarySearchBy(first) { it.normalized }.let { if (it < 0) -it - 1 else it }
+            while (index < entries.size) {
+                val entry = entries[index++]
+                if (!entry.normalized.startsWith(first)) break
+                if ((!dialect && entry.isDialectOnly) || entry.hidden || entry.frequency < bucketMinFreq) continue
+                val dist1Full = byDistance[0].size == limit
+                if (dist1Full && entry.frequency.toDouble() <= byDistance[0][limit - 1].score) continue
+                val maxDist =
+                    if (dist1Full || (byDistance[1].size == limit && entry.frequency.toDouble() <= byDistance[1][limit - 1].score)) {
+                        1
+                    } else {
+                        MAX_DISTANCE
+                    }
+                if (entry.normalized.length < typed.length - maxDist) continue
+                if (useAsciiMask) {
+                    val m = minOf(entry.normalized.length, typed.length + maxDist)
+                    var wordMask = 0
+                    for (k in 0 until m) {
+                        val c = entry.normalized[k]
+                        if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a'))
+                    }
+                    if (Integer.bitCount(typedMask and wordMask.inv()) > maxDist) continue
                 }
-            if (entry.normalized.length < typed.length - maxDist) continue
-            if (useAsciiMask) {
-                val m = minOf(entry.normalized.length, typed.length + maxDist)
-                var wordMask = 0
-                for (k in 0 until m) {
-                    val c = entry.normalized[k]
-                    if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a'))
+                val distance = prefixDistance(typed, entry.normalized, maxDist, buf0, buf1, buf2)
+                if (distance in 1..maxDist) {
+                    insertBestCandidate(byDistance[distance - 1], Candidate(entry.original, entry.frequency.toDouble()), limit)
                 }
-                if (Integer.bitCount(typedMask and wordMask.inv()) > maxDist) continue
-            }
-            val distance = prefixDistance(typed, entry.normalized, maxDist, buf0, buf1, buf2)
-            if (distance in 1..maxDist) {
-                insertBestCandidate(byDistance[distance - 1], Candidate(entry.original, entry.frequency.toDouble()), limit)
             }
         }
         val result = java.util.Collections.unmodifiableList(byDistance.flatMap { it }.take(limit))
@@ -595,17 +657,125 @@ class WordDictionary private constructor(
         return java.util.Collections.unmodifiableList(scores.values.sortedByDescending { it.score }.take(12))
     }
 
+    internal enum class EditTier {
+        EXACT_CONTRACTION,
+        ONE_EDIT_ADJACENT,
+        ONE_EDIT_DISTANT,
+        TWO_EDIT_RESTRICTED,
+    }
+
     internal data class CorrectionReading(
         val word: String,
         val channelWeight: Double,
+        val tier: EditTier = EditTier.ONE_EDIT_ADJACENT,
     )
 
     /** Keep lexical eligibility here; the contextual engine makes the automatic-edit decision. */
     internal fun latinReadings(word: String): List<CorrectionReading> {
+        val lower = word.lowercase(Locale.ROOT)
+        language.contractions[lower]?.let {
+            return listOf(CorrectionReading(it, 1.0, EditTier.EXACT_CONTRACTION))
+        }
         val options = correctionOptions(word)
-        // Legacy rescue is already restricted to a single lexically eligible reading. It cannot introduce a new runner-up.
-        if (options.isEmpty()) return correction(word)?.let { listOf(CorrectionReading(it, 1.0)) }.orEmpty()
-        return options.map { CorrectionReading(it.word, (it.score / maxOf(frequency(it.word), 1L)).coerceIn(1e-6, 1.0)) }
+        if (options.isNotEmpty()) {
+            return options.map {
+                CorrectionReading(it.word, (it.score / maxOf(frequency(it.word), 1L)).coerceIn(1e-6, 1.0), EditTier.ONE_EDIT_ADJACENT)
+            }
+        }
+        return latinDistantReadings(word)
+    }
+
+    internal fun latinDistantReadings(word: String): List<CorrectionReading> {
+        if (language.script != Script.LATIN || word.length !in 3..32) return emptyList()
+        if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return emptyList()
+        val lower = word.lowercase(Locale.ROOT)
+        if (lower in language.keepAsTyped) return emptyList()
+        val normalized = normalize(word, language) ?: return emptyList()
+        if (exact.containsKey(normalized) || knownPlural(normalized) || unfinishedPrefix(normalized)) return emptyList()
+
+        val oneEdit = HashMap<String, Pair<Double, Double>>() // word -> (score, weight)
+
+        fun consider(
+            candidate: String,
+            weight: Double,
+        ) {
+            if (candidate.length < 3) return
+            if (lower.length == 3 && weight < 0.9) return
+            val entry = exact[candidate] ?: return
+            if (entry.hidden || midWord(normalized, entry)) return
+            val score = entry.frequency * weight
+            val prev = oneEdit[entry.original]
+            if (prev == null || score > prev.first) oneEdit[entry.original] = score to weight
+        }
+
+        val n = lower.length
+        for (i in 0 until n - 1) {
+            consider(lower.substring(0, i) + lower[i + 1] + lower[i] + lower.substring(i + 2), 1.0)
+        }
+        for (i in 0 until n) {
+            val orig = lower[i]
+            for (c in language.alphabet) {
+                if (c != orig) {
+                    val weight =
+                        when {
+                            language.adjacent(orig, c) -> 0.9
+                            orig in VOWELS && c in VOWELS -> 0.4
+                            else -> 0.15
+                        }
+                    consider(lower.substring(0, i) + c + lower.substring(i + 1), weight)
+                }
+            }
+        }
+        for (i in 0 until n) {
+            val stray =
+                (i > 0 && (lower[i - 1] == lower[i] || language.adjacent(lower[i - 1], lower[i]))) ||
+                    (i + 1 < n && (lower[i + 1] == lower[i] || language.adjacent(lower[i + 1], lower[i])))
+            if (stray) {
+                consider(lower.substring(0, i) + lower.substring(i + 1), 0.7)
+            }
+        }
+        for (i in 0..n) {
+            val prev = if (i > 0) lower[i - 1] else null
+            for (d in language.alphabet) {
+                val weight =
+                    when {
+                        prev != null && d == prev -> 0.9
+                        d in "aeiouh" -> 0.5
+                        else -> 0.3
+                    }
+                consider(lower.substring(0, i) + d + lower.substring(i), weight)
+            }
+        }
+        if (oneEdit.isNotEmpty()) {
+            return oneEdit.entries
+                .sortedByDescending { it.value.first }
+                .take(6)
+                .map { (w, pair) -> CorrectionReading(w, pair.second.coerceIn(1e-6, 1.0), EditTier.ONE_EDIT_DISTANT) }
+        }
+        if (lower.length < 5) return emptyList()
+
+        val twoEdit = HashMap<String, Pair<Double, Double>>()
+        val buf = CharArray(lower.length + 3)
+        val first = HashMap<String, Double>(lower.length * 8)
+        forEachRestrictedEdit(lower, buf) { mid, w1 ->
+            val prev = first[mid]
+            if (prev == null || w1 > prev) first[mid] = w1
+        }
+        for ((mid, w1) in first) {
+            forEachRestrictedEdit(mid, buf) { cand, w2 ->
+                if (cand.length < 4) return@forEachRestrictedEdit
+                val entry = exact[cand] ?: return@forEachRestrictedEdit
+                if (entry.hidden || midWord(normalized, entry)) return@forEachRestrictedEdit
+                val weight = w1 * w2 * 0.2
+                val score = entry.frequency * weight
+                val prev = twoEdit[entry.original]
+                if (prev == null || score > prev.first) twoEdit[entry.original] = score to weight
+            }
+        }
+        return twoEdit.entries
+            .sortedByDescending { it.value.first }
+            .take(6)
+            .map { (w, pair) -> CorrectionReading(w, pair.second.coerceIn(1e-6, 1.0), EditTier.TWO_EDIT_RESTRICTED) }
     }
 
     /**
@@ -1214,6 +1384,234 @@ class WordDictionary private constructor(
     companion object {
         private const val MAX_PREFIX_SCAN = 400
         private const val MAX_DISTANCE = 2
+        private const val PHONETIC_MIN_FREQ = 500L
+
+        /**
+         * Compact, data-independent English phonetic consonant skeleton (Metaphone-inspired).
+         * Collapses doubled letters, normalizes ph->f, c/k/q->k (soft c->s), sh/ti/ci/si->X,
+         * silent leading kn/wr/gn/ps, and drops non-initial vowels.
+         */
+        internal fun phoneticKey(word: String): String {
+            val n = word.length
+            if (n == 0) return ""
+            val sb = StringBuilder(n)
+            var i = 0
+            // Silent leading clusters
+            if (n >= 2) {
+                when {
+                    (word[0] == 'k' && word[1] == 'n') ||
+                        (word[0] == 'g' && word[1] == 'n') ||
+                        (word[0] == 'p' && (word[1] == 's' || word[1] == 'n')) ||
+                        (word[0] == 'w' && word[1] == 'r') -> i = 1
+                }
+            }
+            var lastOut = '\u0000'
+
+            fun emit(c: Char) {
+                if (c != lastOut) {
+                    sb.append(c)
+                    lastOut = c
+                }
+            }
+            while (i < n) {
+                val c = word[i]
+                val next = if (i + 1 < n) word[i + 1] else '\u0000'
+                val next2 = if (i + 2 < n) word[i + 2] else '\u0000'
+                when (c) {
+                    'a', 'e', 'i', 'o', 'u' -> {
+                        if (i == 0) emit('A')
+                        i++
+                    }
+
+                    'y' -> {
+                        if (i == 0) emit('Y')
+                        i++
+                    }
+
+                    'h' -> {
+                        if (i == 0) emit('H')
+                        i++
+                    }
+
+                    'p' -> {
+                        if (next == 'h') {
+                            emit('F')
+                            i += 2
+                        } else {
+                            emit('P')
+                            i++
+                        }
+                    }
+
+                    'f' -> {
+                        emit('F')
+                        i++
+                    }
+
+                    'c' -> {
+                        when {
+                            next == 'h' -> {
+                                emit('X')
+                                i += 2
+                            }
+
+                            next == 'i' && (next2 == 'a' || next2 == 'o' || next2 == 'e') -> {
+                                emit('X')
+                                i += 2
+                            }
+
+                            next == 'e' || next == 'i' || next == 'y' -> {
+                                emit('S')
+                                i++
+                            }
+
+                            next == 'k' -> {
+                                emit('K')
+                                i += 2
+                            }
+
+                            else -> {
+                                emit('K')
+                                i++
+                            }
+                        }
+                    }
+
+                    'k', 'q' -> {
+                        emit('K')
+                        i++
+                    }
+
+                    's' -> {
+                        when {
+                            next == 'h' -> {
+                                emit('X')
+                                i += 2
+                            }
+
+                            next == 'i' && (next2 == 'o' || next2 == 'a') -> {
+                                emit('X')
+                                i += 2
+                            }
+
+                            next == 'c' && (next2 == 'e' || next2 == 'i' || next2 == 'y') -> {
+                                emit('S')
+                                i += 2
+                            }
+
+                            else -> {
+                                emit('S')
+                                i++
+                            }
+                        }
+                    }
+
+                    't' -> {
+                        when {
+                            next == 'h' -> {
+                                emit('0')
+                                i += 2
+                            }
+
+                            next == 'i' && (next2 == 'o' || next2 == 'a') -> {
+                                emit('X')
+                                i += 2
+                            }
+
+                            else -> {
+                                emit('T')
+                                i++
+                            }
+                        }
+                    }
+
+                    'g' -> {
+                        when {
+                            next == 'h' -> {
+                                // gh after vowel is usually silent (though/night), else g/f
+                                if (i == 0) emit('G')
+                                i += 2
+                            }
+
+                            next == 'e' || next == 'i' || next == 'y' -> {
+                                emit('J')
+                                i++
+                            }
+
+                            else -> {
+                                emit('G')
+                                i++
+                            }
+                        }
+                    }
+
+                    'j' -> {
+                        emit('J')
+                        i++
+                    }
+
+                    'z' -> {
+                        emit('S')
+                        i++
+                    }
+
+                    'x' -> {
+                        emit('K')
+                        emit('S')
+                        i++
+                    }
+
+                    'w' -> {
+                        if (next == 'h') {
+                            emit('W')
+                            i += 2
+                        } else if (i == 0 || next in "aeiouy") {
+                            emit('W')
+                            i++
+                        } else {
+                            i++
+                        }
+                    }
+
+                    else -> {
+                        if (c in 'a'..'z') emit(c.uppercaseChar())
+                        i++
+                    }
+                }
+            }
+            return sb.toString()
+        }
+
+        /** Bounded phonetic and horizontal QWERTY first-letter confusion buckets (max 3 scanned). */
+        private val FIRST_LETTER_CONFUSIONS: Map<Char, List<Char>> =
+            mapOf(
+                'a' to listOf('e', 'o', 's'),
+                'b' to listOf('v', 'n', 'p'),
+                'c' to listOf('k', 's', 'x'),
+                'd' to listOf('s', 'f', 't'),
+                'e' to listOf('i', 'a', 'r'),
+                'f' to listOf('p', 'g', 'd'),
+                'g' to listOf('j', 'h', 'f'),
+                'h' to listOf('g', 'j', 'w'),
+                'i' to listOf('e', 'y', 'o'),
+                'j' to listOf('g', 'h', 'k'),
+                'k' to listOf('c', 'j', 'l'),
+                'l' to listOf('k', 'o', 'r'),
+                'm' to listOf('n', 'b'),
+                'n' to listOf('k', 'm', 'b'),
+                'o' to listOf('a', 'i', 'p'),
+                'p' to listOf('f', 'o', 'b'),
+                'q' to listOf('k', 'w', 'c'),
+                'r' to listOf('w', 't', 'e'),
+                's' to listOf('c', 'z', 'a'),
+                't' to listOf('r', 'y', 'd'),
+                'u' to listOf('o', 'i', 'y'),
+                'v' to listOf('b', 'c', 'f'),
+                'w' to listOf('r', 'q', 'e'),
+                'x' to listOf('z', 'c', 's'),
+                'y' to listOf('i', 't', 'u'),
+                'z' to listOf('s', 'x', 'a'),
+            )
 
         /** The only 2-letter halves a split may use; fragments such as th, ha, ya, em are not words here. */
         private val SPLIT_SHORT_WORDS =
