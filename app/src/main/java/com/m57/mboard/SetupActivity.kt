@@ -28,6 +28,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.util.concurrent.Executors
 
 /** A compact settings home and focused pages, using native controls and no new dependencies. */
 class SetupActivity : Activity() {
@@ -68,6 +69,7 @@ class SetupActivity : Activity() {
     private var phraseEnd = 0
     private var fieldType = NORMAL_INPUT
     private var renderGeneration = 0L
+    private val storeExecutor = Executors.newSingleThreadExecutor()
     private val scrollPositions = mutableMapOf<Page, Int>()
     private val navigation = mutableListOf<Page>()
     private val passwordPlayground get() = SuggestionPolicy.classify(fieldType).password
@@ -101,6 +103,7 @@ class SetupActivity : Activity() {
 
     override fun onDestroy() {
         renderGeneration++
+        storeExecutor.shutdown()
         activeDialog?.dismiss()
         activeDialog = null
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backAction)
@@ -678,26 +681,46 @@ class SetupActivity : Activity() {
             components.note(getString(R.string.privacy_shield_note)),
         )
         column.addView(components.section(getString(R.string.section_clear_data)))
-        val learnedCount = UserWords(this).size()
-        components.add(
-            column,
+        val deleteWordsTitle = getString(R.string.privacy_delete_words_title)
+        val generation = renderGeneration
+        val deleteWordsRow =
             components
                 .row(
-                    getString(R.string.privacy_delete_words_title),
-                    resources.getQuantityString(R.plurals.privacy_delete_words_summary, learnedCount, learnedCount),
+                    deleteWordsTitle,
+                    "…",
                     destructive = true,
                 ) {
                     confirm(
                         getString(R.string.privacy_delete_words_confirm_title),
                         getString(R.string.privacy_delete_words_confirm_body),
                     ) {
-                        UserWords(this).clear()
-                        settings.markLearnedReset()
-                        toast(R.string.toast_learned_words_deleted)
-                        render()
+                        val app = applicationContext
+                        storeExecutor.execute {
+                            UserWords.shared(app).clear()
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    toast(R.string.toast_learned_words_deleted)
+                                    render()
+                                }
+                            }
+                        }
                     }
-                }.also { ui.setEnabledLook(it, learnedCount > 0) },
-        )
+                }.also { ui.setEnabledLook(it, false) }
+        components.add(column, deleteWordsRow)
+        val app = applicationContext
+        storeExecutor.execute {
+            val learnedCount = UserWords.shared(app).size()
+            runOnUiThread {
+                if (generation == renderGeneration && !isFinishing && !isDestroyed) {
+                    components.updateRow(
+                        deleteWordsRow,
+                        deleteWordsTitle,
+                        resources.getQuantityString(R.plurals.privacy_delete_words_summary, learnedCount, learnedCount),
+                    )
+                    ui.setEnabledLook(deleteWordsRow, learnedCount > 0)
+                }
+            }
+        }
         val clipCount = clips.all().size
         components.add(
             column,

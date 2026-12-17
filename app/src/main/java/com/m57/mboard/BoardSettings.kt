@@ -53,9 +53,6 @@ class BoardSettings(
         get() = prefs.getBoolean("learn_words", true)
         set(value) = prefs.edit().putBoolean("learn_words", value).apply()
 
-    /** Bumped when learned words are deleted so a running keyboard drops its cached copy. */
-    fun markLearnedReset() = prefs.edit().putLong(LEARNED_RESET, System.currentTimeMillis()).apply()
-
     var keyPreview: Boolean
         get() = prefs.getBoolean("preview", true)
         set(value) = prefs.edit().putBoolean("preview", value).apply()
@@ -121,7 +118,6 @@ class BoardSettings(
     companion object {
         private val THUMB_MODES = setOf("full", "left", "right")
         private val EDGE_MODES = setOf("off", "left", "right")
-        const val LEARNED_RESET = "learned_reset"
         const val ACCENT = "accent"
         const val BACKGROUND = "background"
         const val KEYS = "keys"

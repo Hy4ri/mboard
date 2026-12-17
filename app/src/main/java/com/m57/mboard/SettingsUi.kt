@@ -70,6 +70,15 @@ class SettingsUi(
             contentDescription = context.getString(R.string.settings_row_a11y, title, detail)
         }
 
+    fun updateRow(
+        row: Button,
+        title: String,
+        detail: String,
+    ) {
+        row.text = lines(title, detail)
+        row.contentDescription = context.getString(R.string.settings_row_a11y, title, detail)
+    }
+
     fun toggle(
         title: String,
         detail: String,

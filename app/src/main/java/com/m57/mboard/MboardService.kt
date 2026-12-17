@@ -105,8 +105,7 @@ class MboardService : InputMethodService() {
     private lateinit var phrases: PhraseStore
     private lateinit var emojiHistory: EmojiHistory
     private lateinit var words: WordSuggestions
-
-    @Volatile private lateinit var userWords: UserWords
+    private lateinit var userWords: UserWords
     private lateinit var stripPlanner: StripPlanner
     private val predictionTrail = PredictionTrail()
 
@@ -164,7 +163,7 @@ class MboardService : InputMethodService() {
         phrases = PhraseStore(this)
         emojiHistory = EmojiHistory(this)
         words = WordSuggestions(this)
-        userWords = UserWords(this)
+        userWords = UserWords.shared(this)
         stripPlanner = StripPlanner(words, { userWords }, predictionTrail, rejectedCorrections)
         input = InputController(editorPort, stripPlanner, predictionTrail, rejectedCorrections, inputHost)
         clipboard = getSystemService(ClipboardManager::class.java)
@@ -209,10 +208,6 @@ class MboardService : InputMethodService() {
     }
 
     private fun settingsChanged(key: String?) {
-        if (key == BoardSettings.LEARNED_RESET) {
-            userWords.discard()
-            userWords = UserWords(this)
-        }
         val previous = keyboard ?: return
         if (!isInputViewShown) return // onStartInputView applies hidden-view changes before it is shown again.
         if (visualKey != settings.visualKey()) {

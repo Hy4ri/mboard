@@ -75,7 +75,6 @@ class UserWords
         private val dirtyWords = HashSet<Language>()
         private val dirtyPairs = HashSet<Language>()
         private val dirtyRejections = HashSet<Language>()
-        private var discarded = false
         private var clock = 0L
 
         private fun key(word: String) = word.lowercase(Locale.ROOT)
@@ -214,7 +213,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (discarded || !pairable(word)) return
+                if (!pairable(word)) return
                 val wordKey = key(word)
                 if (word.length >= 2) {
                     bumpWord(words(language), wordKey, word)
@@ -284,7 +283,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (discarded || !validRejectionString(typed) || !validRejectionString(corrected)) return
+                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
                 val kTyped = key(typed)
                 val kCorrected = key(corrected)
                 if (kTyped == kCorrected) return
@@ -328,7 +327,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (discarded || !validRejectionString(typed) || !validRejectionString(corrected)) return
+                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
                 val kTyped = key(typed)
                 val kCorrected = key(corrected)
                 if (kTyped == kCorrected) return
@@ -407,7 +406,7 @@ class UserWords
 
         fun save() {
             synchronized(lock) {
-                if (discarded || (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty())) return
+                if (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty()) return
                 val edit = prefs.edit()
                 for (language in dirtyWords) {
                     loaded[language]?.let { edit.putString(pref(language), jsonWords(it)) }
@@ -462,19 +461,6 @@ class UserWords
             return json.toString()
         }
 
-        /** Prevent an obsolete in-memory instance from flushing stale dirty tables after a reset. */
-        fun discard() {
-            synchronized(lock) {
-                discarded = true
-                loaded.clear()
-                loadedPairs.clear()
-                loadedRejections.clear()
-                dirtyWords.clear()
-                dirtyPairs.clear()
-                dirtyRejections.clear()
-            }
-        }
-
         fun clear() {
             synchronized(lock) {
                 loaded.clear()
@@ -487,20 +473,29 @@ class UserWords
             }
         }
 
-        private companion object {
-            const val LIMIT = 3_000
-            const val PAIR_LIMIT = 5_000
-            const val REJECTION_LIMIT = 500
-            const val TRUSTED = 2
-            const val TOP_LIMIT = 6
-            const val DECAY_PERIOD_MILLIS = 14L * 24 * 60 * 60 * 1000
+        companion object {
+            @Volatile
+            private var instance: UserWords? = null
 
-            fun isLessUsed(
+            /** Process-wide shared store so the keyboard and settings mutate the same in-memory tables. */
+            fun shared(context: Context): UserWords =
+                instance ?: synchronized(this) {
+                    instance ?: UserWords(context.applicationContext).also { instance = it }
+                }
+
+            private const val LIMIT = 3_000
+            private const val PAIR_LIMIT = 5_000
+            private const val REJECTION_LIMIT = 500
+            private const val TRUSTED = 2
+            private const val TOP_LIMIT = 6
+            private const val DECAY_PERIOD_MILLIS = 14L * 24 * 60 * 60 * 1000
+
+            private fun isLessUsed(
                 a: Word,
                 b: Word,
             ) = a.count < b.count || (a.count == b.count && a.used < b.used)
 
-            fun isMoreUsed(
+            private fun isMoreUsed(
                 a: Word,
                 b: Word,
             ) = a.count > b.count || (a.count == b.count && a.used > b.used)
