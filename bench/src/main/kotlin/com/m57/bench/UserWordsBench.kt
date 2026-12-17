@@ -129,6 +129,98 @@ fun main() {
     println("reloaded_next=$reloadedNext")
     println("reloaded_comp=$reloadedComp")
     println("checksum=$checksum")
+
+    // Verify snapshot / remove / rename + reload parity on a fresh seeded store.
+    verifyEditApi()
+}
+
+private fun verifyEditApi() {
+    val prefs = CountingPreferences()
+    val context = PrefsContext(File("../app/src/main/assets"), prefs)
+    val now = 1_700_000_000_000L
+    val uw = UserWords(context) { now }
+
+    fun tag(n: Int): String {
+        val sb = StringBuilder()
+        var x = n
+        repeat(4) {
+            sb.append(('a'.code + (x % 26)).toChar())
+            x /= 26
+        }
+        return sb.toString()
+    }
+
+    for (i in 0 until 2_998) {
+        val w = "word${tag(i)}"
+        val repeats = (i % 5) + 1
+        repeat(repeats) { uw.record(w, null, Languages.ENGLISH) }
+    }
+    repeat(3) { uw.record("teh", "prevword", Languages.ENGLISH) }
+    repeat(4) { uw.record("the", "prevword", Languages.ENGLISH) }
+    repeat(3) { uw.record("afterteh", "teh", Languages.ENGLISH) }
+    repeat(3) { uw.record("targetdel", "beforetarget", Languages.ENGLISH) }
+    repeat(3) { uw.record("aftertarget", "targetdel", Languages.ENGLISH) }
+    uw.reject("targetdel", "target", Languages.ENGLISH)
+    uw.reject("teh", "the", Languages.ENGLISH)
+    uw.save()
+
+    val snapTimes = LongArray(20)
+    var snap = emptyList<UserWords.Entry>()
+    repeat(20) { i ->
+        val t0 = System.nanoTime()
+        snap = uw.snapshot(Languages.ENGLISH)
+        snapTimes[i] = System.nanoTime() - t0
+    }
+    snapTimes.sort()
+    val snapMedianMs = snapTimes[snapTimes.size / 2] / 1_000_000.0
+    val sortedOk = (1 until snap.size).all { snap[it - 1].count >= snap[it].count }
+    val snapOk = snap.size == 3_000 && sortedOk
+    println("check_snapshot=${if (snapOk) "PASS" else "FAIL"} size=${snap.size} median_ms=${"%.3f".format(snapMedianMs)}")
+
+    val removed = uw.remove("targetdel", Languages.ENGLISH)
+    val removeOk =
+        removed &&
+            !uw.knows("targetdel", Languages.ENGLISH) &&
+            "targetdel" !in uw.completions("target", Languages.ENGLISH) &&
+            "targetdel" !in uw.next("beforetarget", Languages.ENGLISH) &&
+            uw.next("targetdel", Languages.ENGLISH).isEmpty() &&
+            !uw.rejects("targetdel", "target", Languages.ENGLISH) &&
+            !uw.remove("targetdel", Languages.ENGLISH)
+    println("check_remove=${if (removeOk) "PASS" else "FAIL"}")
+
+    val beforeInvalid = uw.snapshot(Languages.ENGLISH)
+    val invalidRes = uw.rename("teh", "a1", Languages.ENGLISH)
+    val invalidOk = invalidRes == UserWords.RenameResult.INVALID && uw.snapshot(Languages.ENGLISH) == beforeInvalid
+    println("check_rename_invalid=${if (invalidOk) "PASS" else "FAIL"} result=$invalidRes")
+
+    val mergeRes = uw.rename("teh", "the", Languages.ENGLISH)
+    val afterMerge = uw.snapshot(Languages.ENGLISH)
+    val theEntry = afterMerge.firstOrNull { it.word == "the" }
+    val mergeOk =
+        mergeRes == UserWords.RenameResult.MERGED &&
+            afterMerge.none { it.word == "teh" } &&
+            theEntry != null &&
+            theEntry.count == 7 &&
+            uw.next("prevword", Languages.ENGLISH)["the"] == 7 &&
+            "teh" !in uw.next("prevword", Languages.ENGLISH) &&
+            uw.next("the", Languages.ENGLISH)["afterteh"] == 3 &&
+            uw.next("teh", Languages.ENGLISH).isEmpty() &&
+            !uw.rejects("teh", "the", Languages.ENGLISH)
+    println("check_rename_merge=${if (mergeOk) "PASS" else "FAIL"} result=$mergeRes count=${theEntry?.count}")
+
+    uw.save()
+    val reloaded = UserWords(context) { now }
+    val reloadSnapOk = reloaded.snapshot(Languages.ENGLISH) == uw.snapshot(Languages.ENGLISH)
+    val reloadNextOk =
+        reloaded.next("prevword", Languages.ENGLISH) == uw.next("prevword", Languages.ENGLISH) &&
+            reloaded.next("the", Languages.ENGLISH) == uw.next("the", Languages.ENGLISH) &&
+            reloaded.next("beforetarget", Languages.ENGLISH) == uw.next("beforetarget", Languages.ENGLISH)
+    val jsonOk =
+        listOf("en", "en_next", "en_rejections").all { key ->
+            val raw = prefs.getString(key, null)
+            raw != null && runCatching { org.json.JSONObject(raw) }.isSuccess
+        }
+    println("check_reload_parity=${if (reloadSnapOk && reloadNextOk && jsonOk) "PASS" else "FAIL"}")
 }
 
 private class PrefsContext(

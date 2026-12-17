@@ -18,6 +18,14 @@ class UserWords
         context: Context,
         private val nowMillis: () -> Long = System::currentTimeMillis,
     ) {
+        data class Entry(
+            val word: String,
+            val count: Int,
+            val trusted: Boolean,
+        )
+
+        enum class RenameResult { RENAMED, MERGED, INVALID, MISSING }
+
         private class Word(
             var display: String,
             var count: Int,
@@ -58,6 +66,75 @@ class UserWords
                         if (followers.isEmpty()) byPrev.remove(minPrev)
                     }
                 }
+            }
+
+            fun removeWord(wordKey: String): Boolean {
+                var changed = false
+                byPrev.remove(wordKey)?.let { removed ->
+                    size -= removed.size
+                    changed = true
+                }
+                val iter = byPrev.entries.iterator()
+                while (iter.hasNext()) {
+                    val followers = iter.next().value
+                    if (followers.remove(wordKey) != null) {
+                        size--
+                        changed = true
+                        if (followers.isEmpty()) iter.remove()
+                    }
+                }
+                return changed
+            }
+
+            fun recaseWord(
+                wordKey: String,
+                newDisplay: String,
+            ): Boolean {
+                var changed = false
+                for (followers in byPrev.values) {
+                    val entry = followers[wordKey]
+                    if (entry != null && entry.display != newDisplay) {
+                        entry.display = newDisplay
+                        changed = true
+                    }
+                }
+                return changed
+            }
+
+            fun renameWord(
+                oldKey: String,
+                newKey: String,
+                newDisplay: String,
+            ): Boolean {
+                var changed = false
+                for (followers in byPrev.values) {
+                    val oldFollower = followers.remove(oldKey) ?: continue
+                    changed = true
+                    val existing = followers[newKey]
+                    if (existing != null) {
+                        mergeWord(existing, oldFollower, newDisplay)
+                        size--
+                    } else {
+                        oldFollower.display = newDisplay
+                        followers[newKey] = oldFollower
+                    }
+                }
+                val oldFollowers = byPrev.remove(oldKey)
+                if (oldFollowers != null) {
+                    changed = true
+                    val target = byPrev.getOrPut(newKey) { LinkedHashMap() }
+                    for ((nextKey, w) in oldFollowers) {
+                        val existing = target[nextKey]
+                        if (existing != null) {
+                            val display = if (w.used > existing.used) w.display else existing.display
+                            mergeWord(existing, w, display)
+                            size--
+                        } else {
+                            target[nextKey] = w
+                        }
+                    }
+                }
+                return changed
             }
         }
 
@@ -376,6 +453,89 @@ class UserWords
                 result
             }
 
+        /** All learned words of [language], most used first (count desc, then most recent). A copy, safe to hold. */
+        fun snapshot(language: Language): List<Entry> =
+            synchronized(lock) {
+                val list = ArrayList(words(language).values)
+                list.sortWith { a, b ->
+                    val cmp = b.count.compareTo(a.count)
+                    if (cmp != 0) cmp else b.used.compareTo(a.used)
+                }
+                list.map { Entry(it.display, it.count, it.count >= TRUSTED) }
+            }
+
+        /** Forget [word]: the word, every pair with it as prev or next, and rejections typed as it. False if absent. */
+        fun remove(
+            word: String,
+            language: Language,
+        ): Boolean =
+            synchronized(lock) {
+                val k = key(word)
+                if (words(language).remove(k) == null) return false
+                dirtyWords.add(language)
+                if (pairs(language).removeWord(k)) dirtyPairs.add(language)
+                if (removeRejectionsTypedAs(k, language)) dirtyRejections.add(language)
+                true
+            }
+
+        /** Respell [from] as [to]; merges into an existing [to]. Pairs follow; rejections typed as [from] are dropped. */
+        fun rename(
+            from: String,
+            to: String,
+            language: Language,
+        ): RenameResult {
+            val cleanTo = to.trim()
+            if (!validEditableWord(cleanTo)) return RenameResult.INVALID
+            return synchronized(lock) {
+                val oldKey = key(from)
+                val newKey = key(cleanTo)
+                val map = words(language)
+                val oldWord = map[oldKey] ?: return RenameResult.MISSING
+                if (oldKey == newKey) {
+                    if (oldWord.display != cleanTo) {
+                        oldWord.display = cleanTo
+                        dirtyWords.add(language)
+                    }
+                    if (pairs(language).recaseWord(oldKey, cleanTo)) dirtyPairs.add(language)
+                    return RenameResult.RENAMED
+                }
+                map.remove(oldKey)
+                val existing = map[newKey]
+                val result =
+                    if (existing != null) {
+                        mergeWord(existing, oldWord, cleanTo)
+                        RenameResult.MERGED
+                    } else {
+                        oldWord.display = cleanTo
+                        map[newKey] = oldWord
+                        RenameResult.RENAMED
+                    }
+                dirtyWords.add(language)
+                if (pairs(language).renameWord(oldKey, newKey, cleanTo)) dirtyPairs.add(language)
+                if (removeRejectionsTypedAs(oldKey, language)) dirtyRejections.add(language)
+                result
+            }
+        }
+
+        private fun validEditableWord(word: String) = word.length in 2..32 && word.none(Char::isDigit) && word.none(Char::isWhitespace)
+
+        private fun removeRejectionsTypedAs(
+            wordKey: String,
+            language: Language,
+        ): Boolean {
+            var changed = false
+            val iter = rejections(language).entries.iterator()
+            while (iter.hasNext()) {
+                if (key(iter.next().value.typed) == wordKey) {
+                    iter.remove()
+                    changed = true
+                }
+            }
+            return changed
+        }
+
+        fun count(language: Language): Int = synchronized(lock) { words(language).size }
+
         private fun topTrusted(candidates: Collection<Word>): Map<String, Int> {
             val top = ArrayList<Word>(TOP_LIMIT)
             for (w in candidates) {
@@ -489,6 +649,17 @@ class UserWords
             private const val TRUSTED = 2
             private const val TOP_LIMIT = 6
             private const val DECAY_PERIOD_MILLIS = 14L * 24 * 60 * 60 * 1000
+
+            private fun mergeWord(
+                target: Word,
+                source: Word,
+                display: String,
+            ) {
+                target.display = display
+                target.count = (target.count + source.count).coerceAtMost(1_000)
+                target.used = maxOf(target.used, source.used)
+                target.decayEpoch = maxOf(target.decayEpoch, source.decayEpoch)
+            }
 
             private fun isLessUsed(
                 a: Word,
