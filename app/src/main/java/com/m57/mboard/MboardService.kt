@@ -58,6 +58,7 @@ class MboardService : InputMethodService() {
         val capsLocked: Boolean,
         val emojiSuggestions: Boolean,
         val privateSession: Boolean,
+        val appPrivate: Boolean,
         val phrases: List<String>,
     )
 
@@ -81,7 +82,8 @@ class MboardService : InputMethodService() {
     private lateinit var phrases: PhraseStore
     private lateinit var emojiHistory: EmojiHistory
     private lateinit var words: WordSuggestions
-    private lateinit var userWords: UserWords
+
+    @Volatile private lateinit var userWords: UserWords
     private lateinit var stripPlanner: StripPlanner
     private val predictionTrail = PredictionTrail()
 
@@ -97,8 +99,11 @@ class MboardService : InputMethodService() {
     private var lastShift = 0L
     private lateinit var input: InputController
     private var privateSession = false
+    private var privateSessionPackage: String? = null
     private var lastClipStamp = 0L
     private var fieldPolicy = SuggestionPolicy.classify(0)
+    private val appPrivate get() = fieldPolicy.noPersonalizedLearning
+    private val historyPaused get() = privateSession || fieldPolicy.password || appPrivate
     private var editorGeneration = 0L
     private var suggestionStrip: SuggestionStrip? = null
     private val suggestionHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -180,7 +185,10 @@ class MboardService : InputMethodService() {
     }
 
     private fun settingsChanged(key: String?) {
-        if (key == BoardSettings.LEARNED_RESET) userWords = UserWords(this)
+        if (key == BoardSettings.LEARNED_RESET) {
+            userWords.discard()
+            userWords = UserWords(this)
+        }
         val previous = keyboard ?: return
         if (!isInputViewShown) return // onStartInputView applies hidden-view changes before it is shown again.
         if (visualKey != settings.visualKey()) {
@@ -208,11 +216,12 @@ class MboardService : InputMethodService() {
 
     private fun applyLiveSettings() {
         val kv = keyboard ?: return
-        kv.showPreview = settings.keyPreview
+        kv.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
         kv.rowHeightDp = settings.rowHeightDp
         kv.showNumberRow = settings.numberRow
         kv.splitWide = settings.splitWide
         keyboardSurface?.setMode(settings.oneHandMode)
+        if (mode == Mode.CLIPBOARD) clipPanel?.refresh()
         panelBody?.let { body ->
             val clipboardOpen = mode == Mode.CLIPBOARD || mode == Mode.EMOJI
             val height = kv.keysHeight + if (clipboardOpen && stripNeeded()) ui.dp(Tokens.STRIP_HEIGHT) else 0
@@ -226,6 +235,10 @@ class MboardService : InputMethodService() {
         input.finishComposing()
         input.reset()
         predictionTrail.reset()
+        pressDeleted = null
+        swipeCursor = -1
+        swipeBefore = null
+        swipeLength = 0
         editorGeneration++
         planRequestId++
         invalidateStripPlan()
@@ -246,16 +259,38 @@ class MboardService : InputMethodService() {
 
     override fun onEvaluateFullscreenMode() = false
 
+    private fun markCurrentClipSeen() {
+        try {
+            val stamp = clipboard.primaryClipDescription?.timestamp ?: return
+            if (stamp != 0L) lastClipStamp = stamp
+        } catch (_: SecurityException) {
+            // Clipboard metadata may not be accessible while unfocused.
+        }
+    }
+
     private fun recordClip() {
         // Notifications also arrive while a living IME is hidden: never collect in the background.
-        if (!isInputViewShown || fieldPolicy.password || privateSession || !settings.clipboardHistory) return
+        if (!isInputViewShown) return
         try {
-            val clip = clipboard.primaryClip ?: return
-            if (clip.itemCount == 0 || clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return
-            // Each copy is saved once: a clip the user deleted from history is not re-added on the next open.
-            val stamp = clip.description.timestamp
+            val desc = clipboard.primaryClipDescription ?: return
+            val stamp = desc.timestamp
             if (stamp == lastClipStamp) return
-            lastClipStamp = stamp
+            if (historyPaused || !settings.clipboardHistory ||
+                desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
+            ) {
+                // Mark private, sensitive, or disabled copies as seen so leaving private mode never sweeps them in later.
+                lastClipStamp = stamp
+                return
+            }
+            val clip = clipboard.primaryClip ?: return
+            if (clip.itemCount == 0 || clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) {
+                lastClipStamp = clip.description.timestamp
+                return
+            }
+            // Each copy is saved once: a clip the user deleted from history is not re-added on the next open.
+            val clipStamp = clip.description.timestamp
+            if (clipStamp == lastClipStamp) return
+            lastClipStamp = clipStamp
             // Do not resolve arbitrary content URIs to read their contents.
             val text = clip.getItemAt(0).text?.toString() ?: return
             clips.add(text)
@@ -263,6 +298,16 @@ class MboardService : InputMethodService() {
         } catch (_: SecurityException) {
             // Access may be revoked between the notification and the read.
         }
+    }
+
+    private fun syncPrivacyState() {
+        val paused = historyPaused
+        clipPanel?.historyPaused = paused
+        emojiPanel?.recordingEnabled = !paused
+        emojiPanel?.privateMode = paused
+        if (mode == Mode.CLIPBOARD) clipPanel?.refresh()
+        if (mode == Mode.EMOJI) emojiPanel?.refresh()
+        keyboardSurface?.refreshEmoji()
     }
 
     override fun onCreateInputView(): View {
@@ -277,8 +322,18 @@ class MboardService : InputMethodService() {
         keyboard = kv
         kv.language = language
         kv.layout = defaultLayout
-        clipPanel = ClipboardPanel(this, clips, ::paste)
-        emojiPanel = EmojiPanel(this, { setMode(Mode.EMOJI_SEARCH) }, ::pasteEmoji).apply { loadFailed = emojiLoadFailed }
+        kv.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
+        clipPanel = ClipboardPanel(this, clips, ::paste).apply { historyPaused = this@MboardService.historyPaused }
+        emojiPanel =
+            EmojiPanel(
+                this,
+                { setMode(Mode.EMOJI_SEARCH) },
+                ::pasteEmoji,
+            ) { keyboardSurface?.refreshEmoji() }.apply {
+                loadFailed = emojiLoadFailed
+                recordingEnabled = !historyPaused
+                privateMode = historyPaused
+            }
         toolbar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         auxiliary =
             LinearLayout(this).apply {
@@ -297,7 +352,7 @@ class MboardService : InputMethodService() {
                 settings.dialPadEdge,
                 settings.emojiEdge,
                 ::onKey,
-                { if (fieldPolicy.password) emptyList() else emojiHistory.sidePanel() },
+                { if (historyPaused) emptyList() else emojiHistory.sidePanel() },
                 ::pasteEmoji,
                 { setMode(Mode.EMOJI) },
             ) { settings.oneHandMode = it }
@@ -352,70 +407,71 @@ class MboardService : InputMethodService() {
             res: Int,
             label: String,
             active: Boolean = false,
-            offInPassword: Boolean = false,
             keepsTrackpad: Boolean = false,
             action: () -> Unit,
         ) {
-            val off = offInPassword && password
             bar.addView(
                 ui
                     .icon(res, label) {
-                        if (off) {
-                            message(R.string.toolbar_off_in_password)
-                        } else {
-                            if (!keepsTrackpad) TrackpadService.connected?.dismiss()
-                            action()
-                        }
+                        if (!keepsTrackpad) TrackpadService.connected?.dismiss()
+                        action()
                     }.apply {
                         isSelected = active
                         imageTintList = ColorStateList.valueOf(if (active) ui.accentInk else ui.text)
                         background = ui.ripple(if (active) ui.accentContainer else Color.TRANSPARENT)
-                        if (off) {
-                            isEnabled = false
-                            // Greyed, not hidden; accessibility and tooltip explain why.
-                            alpha = ui.disabledAlpha
-                            tooltipText = getString(R.string.toolbar_slot_off_tooltip, label)
-                            contentDescription = getString(R.string.toolbar_slot_off_a11y, label)
-                        }
                         if (active) stateDescription = getString(R.string.state_open)
                     },
                 LinearLayout.LayoutParams(ui.dp(Tokens.TARGET_MIN), ui.dp(Tokens.TOOLBAR_HEIGHT)),
             )
         }
-        slot(R.drawable.ic_paste, getString(R.string.toolbar_paste), offInPassword = true) { pasteClipboard() }
-        slot(R.drawable.ic_content_paste, getString(R.string.toolbar_clipboard_history), mode == Mode.CLIPBOARD, true) {
+        slot(R.drawable.ic_paste, getString(R.string.toolbar_paste)) { pasteClipboard() }
+        slot(R.drawable.ic_content_paste, getString(R.string.toolbar_clipboard_history), mode == Mode.CLIPBOARD) {
             togglePanel(Mode.CLIPBOARD)
         }
-        slot(R.drawable.ic_mood, getString(R.string.toolbar_emoji), mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH, true) {
+        slot(R.drawable.ic_mood, getString(R.string.toolbar_emoji), mode == Mode.EMOJI || mode == Mode.EMOJI_SEARCH) {
             toggleEmoji()
         }
-        slot(R.drawable.ic_calculate, getString(R.string.toolbar_calculator), mode == Mode.CALCULATOR, true) {
+        slot(R.drawable.ic_calculate, getString(R.string.toolbar_calculator), mode == Mode.CALCULATOR) {
             togglePanel(Mode.CALCULATOR)
         }
         slot(
             R.drawable.ic_trackpad,
             getString(R.string.trackpad_title),
             active = TrackpadService.connected?.isShowing == true,
-            offInPassword = true,
             keepsTrackpad = true,
         ) { openTrackpad() }
-        val shieldOn = privateSession || password
+        val shieldOn = historyPaused
         val privacyLabel =
             getString(
                 when {
                     password -> R.string.shield_password
+                    appPrivate -> R.string.shield_app_private
                     privateSession -> R.string.shield_on
                     else -> R.string.shield_off
                 },
             )
         slot(R.drawable.ic_privacy, privacyLabel, shieldOn) {
-            if (!password) {
-                input.forgetTouchEvidence()
+            if (!password && !appPrivate) {
+                val turningOff = privateSession
+                if (turningOff) markCurrentClipSeen()
                 privateSession = !privateSession
-                emojiPanel?.recordingEnabled = !privateSession && !password
-                if (settings.suggestions) loadWords()
+                privateSessionPackage = if (privateSession) currentInputEditorInfo?.packageName else null
+                input.forgetTouchEvidence()
+                predictionTrail.reset()
+                rejectedCorrections.clear()
+                invalidateStripPlan()
+                syncPrivacyState()
+                if (!historyPaused && settings.suggestions) loadWords()
                 rebuildToolbar()
                 updateAuxiliary()
+                message(if (privateSession) R.string.shield_toast_on else R.string.shield_toast_off)
+            } else if (privateSession) {
+                privateSession = false
+                privateSessionPackage = null
+                rebuildToolbar()
+                message(R.string.shield_toast_manual_off_field_private)
+            } else {
+                message(if (password) R.string.shield_toast_password else R.string.shield_toast_app_private)
             }
         }
         slot(R.drawable.ic_settings, getString(R.string.toolbar_settings)) { openSettings() }
@@ -467,7 +523,7 @@ class MboardService : InputMethodService() {
                 },
                 onDismiss = ::refreshTrackpadChrome,
                 returnToTyping = {
-                    if (!destroyed && !isInputViewShown && currentInputEditorInfo?.packageName == owner && !fieldPolicy.password) {
+                    if (!destroyed && !isInputViewShown && currentInputEditorInfo?.packageName == owner) {
                         requestShowSelf(0)
                     }
                 },
@@ -502,7 +558,6 @@ class MboardService : InputMethodService() {
         suggestionHandler.removeCallbacks(refreshSuggestions)
         suggestionHandler.removeCallbacks(refreshAfterDeleteRepeat)
         keyboard?.cancelTouch()
-        if (fieldPolicy.password && next != Mode.KEYS) return
         suggestionHandler.removeCallbacks(refreshAfterCursorScrub)
         val previous = mode
         if (previous != next) {
@@ -539,8 +594,10 @@ class MboardService : InputMethodService() {
         keyboard?.visibility = if (keysVisible) View.VISIBLE else View.INVISIBLE
         clipPanel?.visibility = if (next == Mode.CLIPBOARD) View.VISIBLE else View.GONE
         emojiPanel?.visibility = if (next == Mode.EMOJI) View.VISIBLE else View.GONE
+        clipPanel?.historyPaused = historyPaused
         if (next == Mode.CLIPBOARD) clipPanel?.refresh()
-        emojiPanel?.recordingEnabled = !privateSession && !fieldPolicy.password
+        emojiPanel?.recordingEnabled = !historyPaused
+        emojiPanel?.privateMode = historyPaused
         if (next == Mode.EMOJI) emojiPanel?.refresh()
         rebuildToolbar()
         updateAuxiliary()
@@ -587,8 +644,16 @@ class MboardService : InputMethodService() {
         planRequestId++
         invalidateStripPlan()
         if (!restarting) rejectedCorrections.clear()
-        fieldPolicy = SuggestionPolicy.classify(info?.inputType ?: 0)
-        if (fieldPolicy.password) TrackpadService.connected?.dismiss()
+        val nextPackage = info?.packageName
+        if (privateSession && !restarting &&
+            (privateSessionPackage == null || (nextPackage != null && nextPackage != privateSessionPackage))
+        ) {
+            markCurrentClipSeen()
+            privateSession = false
+            privateSessionPackage = null
+        }
+        fieldPolicy = SuggestionPolicy.classify(info?.inputType ?: 0, info?.imeOptions ?: 0)
+        keyboard?.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
         defaultLayout = if (fieldPolicy.numeric) Layout.NUMBER else language.layout
         input.forgetSpace()
         lastShift = 0L
@@ -604,11 +669,13 @@ class MboardService : InputMethodService() {
     ) {
         super.onStartInputView(info, restarting)
         if (visualKey != settings.visualKey()) setInputView(onCreateInputView()) else applyLiveSettings()
+        keyboard?.showPreview = settings.keyPreview && !fieldPolicy.maskedPassword
         keyboard?.layout = defaultLayout
         keyboard?.capsLocked = false
         keyboard?.shifted = false
         applyEnter(mode, info)
         setMode(Mode.KEYS)
+        syncPrivacyState()
         updateCapitalization()
         if (settings.suggestions) loadWords()
         // Copying usually happens while the keyboard is hidden: pick that clip up once mboard is on screen.
@@ -654,7 +721,7 @@ class MboardService : InputMethodService() {
         val generation = editorGeneration
         val requestedLanguage = language
         val store = userWords
-        if (!destroyed) planExecutor.execute { store.preload(requestedLanguage) }
+        if (!destroyed && !historyPaused) planExecutor.execute { store.preload(requestedLanguage) }
         words.load(requestedLanguage) {
             if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                 mode == Mode.KEYS && isInputViewShown
@@ -750,14 +817,18 @@ class MboardService : InputMethodService() {
 
     private fun prefixContext(): StripPlanner.CaretContext = input.context()
 
+    private fun touchEvidenceAllowed(): Boolean =
+        language.script == Script.LATIN && !fieldPolicy.password &&
+            keyboard?.layout == language.layout && mode == Mode.KEYS
+
     private fun stripPolicy(): StripPlanner.StripPolicy =
         StripPlanner.StripPolicy(
             language = language,
             dialect = settings.dialectEnabled(language.dialect),
             suggestionsEnabled = settings.suggestions,
             autoCorrect = settings.autoCorrect,
-            useLearnedHistory = !privateSession,
-            touchesFor = { context -> if (learningAllowed()) input.touchSamples(context) else emptyList() },
+            useLearnedHistory = !historyPaused,
+            touchesFor = { context -> if (touchEvidenceAllowed()) input.touchSamples(context) else emptyList() },
             arabizi = settings.arabiziSuggestions,
             numeric = fieldPolicy.numeric,
             password = fieldPolicy.password,
@@ -795,7 +866,7 @@ class MboardService : InputMethodService() {
         val policy = stripPolicy()
         val state = words.state(language)
         val fastPath = policy.numeric || !policy.suggestionsEnabled || state != WordSuggestions.State.READY || policy.password
-        val addresses = if (!fastPath) savedAddresses() else null
+        val addresses = if (!fastPath && policy.useLearnedHistory) savedAddresses() else null
         if (fastPath || (addresses != null && addresses.matches.isNotEmpty())) {
             planRequestId++
             lastPlannedSnapshot = null
@@ -819,7 +890,7 @@ class MboardService : InputMethodService() {
             return
         }
         val editorText = prefetchedEditorText ?: readEditorText()
-        val phrasesList = phrases.all()
+        val phrasesList = if (policy.useLearnedHistory) phrases.all() else emptyList()
         val emojiSuggestions = settings.emojiSuggestions
         val snapshot =
             PlanSnapshot(
@@ -836,17 +907,19 @@ class MboardService : InputMethodService() {
                 capsLocked = policy.capsLocked,
                 emojiSuggestions = emojiSuggestions,
                 privateSession = privateSession,
+                appPrivate = appPrivate,
                 phrases = phrasesList,
             )
         if (snapshot == lastPlannedSnapshot) return
         lastPlannedSnapshot = snapshot
         val requestId = ++planRequestId
         val context = stripPlanner.context(editorText)
-        val touches = if (learningAllowed()) input.touchSamples(context) else emptyList()
+        val touches = if (touchEvidenceAllowed()) input.touchSamples(context) else emptyList()
         val snapshotPolicy = policy.copy(touchesFor = { touches })
         val generation = editorGeneration
         val emojiFn = if (emojiSuggestions) Emojis::forWord else null
         val isPassword = fieldPolicy.password
+        val isAppPrivate = appPrivate
         val isPrivate = privateSession
         planExecutor.execute {
             if (destroyed || requestId != planRequestId) return@execute
@@ -864,6 +937,7 @@ class MboardService : InputMethodService() {
                 if (plan.shieldNote) {
                     when {
                         isPassword -> getString(R.string.strip_note_password, status)
+                        isAppPrivate -> getString(R.string.strip_note_app_private, status)
                         isPrivate -> getString(R.string.strip_note_shield, status)
                         else -> status
                     }
@@ -884,10 +958,11 @@ class MboardService : InputMethodService() {
         }
     }
 
-    /** The strip status says why history is off whenever the shield or a password field is active. */
+    /** The strip status says why history is off whenever the shield, a password field, or an incognito app is active. */
     private fun shieldNote(message: String) =
         when {
             fieldPolicy.password -> getString(R.string.strip_note_password, message)
+            appPrivate -> getString(R.string.strip_note_app_private, message)
             privateSession -> getString(R.string.strip_note_shield, message)
             else -> message
         }
@@ -1058,9 +1133,9 @@ class MboardService : InputMethodService() {
                                 ui.ripple(if (index == 0 && query.isNotBlank()) ui.accentContainer else Color.TRANSPARENT)
                             contentDescription = emoji.name
                             setOnLongClickListener {
-                                if (!privateSession) emojiHistory.toggleFavorite(emoji.text)
+                                if (!historyPaused) emojiHistory.toggleFavorite(emoji.text)
                                 message(
-                                    if (privateSession) {
+                                    if (historyPaused) {
                                         R.string.emoji_favorites_paused
                                     } else if (emojiHistory.isFavorite(emoji.text)) {
                                         R.string.emoji_favorite_added
@@ -1125,7 +1200,7 @@ class MboardService : InputMethodService() {
     /** Recent emoji while the query is empty, ranked matches once typing starts. */
     private fun emojiSearchResults(): List<Emoji> {
         if (query.isNotBlank()) return Emojis.search(this, query).take(40)
-        if (privateSession) return emptyList()
+        if (historyPaused) return emptyList()
         val catalogue = Emojis.cached().associateBy { it.text }
         return emojiHistory.recent().take(40).map { catalogue[it] ?: Emoji(it, it) }
     }
@@ -1237,7 +1312,7 @@ class MboardService : InputMethodService() {
         // An emoji replaces the typed word: "fire" → "🔥 ".
         if (expected.isNotEmpty() && Emojis.isEmoji(word)) {
             if (input.replaceWord(context, word + if (context.textAfterWord) "" else " ")) {
-                if (!privateSession && !fieldPolicy.password) emojiHistory.record(word)
+                if (!historyPaused) emojiHistory.record(word)
             } else {
                 message(R.string.msg_app_rejected_emoji)
             }
@@ -1260,11 +1335,11 @@ class MboardService : InputMethodService() {
     private fun pasteClipboard() {
         input.forgetPickedSpace()
         predictionTrail.reset()
-        if (fieldPolicy.password) return
         val raw =
             try {
                 val clip = clipboard.primaryClip
-                if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+                // Read plain text only: never resolve content URIs via coerceToText.
+                if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
             } catch (_: SecurityException) {
                 null
             }
@@ -1302,7 +1377,10 @@ class MboardService : InputMethodService() {
 
     private fun pasteEmoji(text: String) {
         input.finishComposing()
-        if (currentInputConnection?.commitText(text, 1) == true && !privateSession && !fieldPolicy.password) emojiHistory.record(text)
+        if (currentInputConnection?.commitText(text, 1) == true && !historyPaused) {
+            emojiHistory.record(text)
+            keyboardSurface?.refreshEmoji()
+        }
         input.forgetSpace()
     }
 
@@ -1458,7 +1536,7 @@ class MboardService : InputMethodService() {
             return
         }
         if (key != Keys.SHIFT) input.forgetCorrection()
-        if (key in InputController.SEPARATORS) {
+        if (key in InputController.SEPARATORS && !fieldPolicy.password) {
             input.beforeSeparator(key)
             invalidateStripPlan()
         }
@@ -1485,29 +1563,33 @@ class MboardService : InputMethodService() {
 
             Keys.BACKSPACE -> {
                 pressDeleted = null
-                val surrounding = ic.getSurroundingText(2, 0, 0)
-                val hasSelection =
-                    if (surrounding != null) {
-                        surrounding.selectionStart != surrounding.selectionEnd
-                    } else {
-                        !ic.getSelectedText(0).isNullOrEmpty()
-                    }
-                if (hasSelection) {
-                    input.finishComposing()
-                    ic.commitText("", 1)
+                if (fieldPolicy.password) {
+                    sendKey(ic, KeyEvent.KEYCODE_DEL)
                 } else {
-                    val before =
-                        if (surrounding != null && surrounding.selectionStart in 1..surrounding.text.length) {
-                            surrounding.text.subSequence(0, surrounding.selectionStart).toString()
-                        } else if (surrounding == null) {
-                            ic.getTextBeforeCursor(2, 0)?.toString()
+                    val surrounding = ic.getSurroundingText(2, 0, 0)
+                    val hasSelection =
+                        if (surrounding != null) {
+                            surrounding.selectionStart != surrounding.selectionEnd
                         } else {
-                            null
+                            !ic.getSelectedText(0).isNullOrEmpty()
                         }
-                    if (!before.isNullOrEmpty()) {
-                        pressDeleted = before.substring(before.offsetByCodePoints(before.length, -1))
+                    if (hasSelection) {
+                        input.finishComposing()
+                        ic.commitText("", 1)
+                    } else {
+                        val before =
+                            if (surrounding != null && surrounding.selectionStart in 1..surrounding.text.length) {
+                                surrounding.text.subSequence(0, surrounding.selectionStart).toString()
+                            } else if (surrounding == null) {
+                                ic.getTextBeforeCursor(2, 0)?.toString()
+                            } else {
+                                null
+                            }
+                        if (!before.isNullOrEmpty()) {
+                            pressDeleted = before.substring(before.offsetByCodePoints(before.length, -1))
+                        }
+                        if (!input.backspaceComposing()) sendKey(ic, KeyEvent.KEYCODE_DEL)
                     }
-                    if (!input.backspaceComposing()) sendKey(ic, KeyEvent.KEYCODE_DEL)
                 }
             }
 
@@ -1558,7 +1640,7 @@ class MboardService : InputMethodService() {
                     if (kv.shifted) key.uppercase(Locale.ROOT) else key,
                     key,
                     pickedTail,
-                    touch = touch?.takeIf { language.script == Script.LATIN && learningAllowed() },
+                    touch = touch?.takeIf { touchEvidenceAllowed() },
                 )
                 if (!kv.capsLocked) kv.shifted = false
             }
@@ -1572,12 +1654,12 @@ class MboardService : InputMethodService() {
 
     /** One recording guard for learned words, pairs and correction rejections. */
     private fun learningAllowed(): Boolean =
-        settings.learnWords && !privateSession && fieldPolicy.reason == SuggestionPolicy.Reason.AVAILABLE &&
-            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0 &&
+        settings.learnWords && !historyPaused && fieldPolicy.reason == SuggestionPolicy.Reason.AVAILABLE &&
             keyboard?.layout == language.layout && mode == Mode.KEYS
 
     /** Slide left from backspace: [steps] whole words get selected so the user sees what release deletes. */
     private fun deleteSwipe(steps: Int) {
+        if (fieldPolicy.password) return
         val ic = currentInputConnection ?: return
         if (swipeCursor < 0 && swipeBefore == null) {
             input.finishComposing()

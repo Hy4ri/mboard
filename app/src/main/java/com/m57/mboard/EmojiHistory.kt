@@ -84,6 +84,8 @@ class EmojiHistory(
 
     fun clearRecent() = prefs.edit().remove(KEY_RECENT).apply()
 
+    fun clearAll() = prefs.edit().clear().apply()
+
     companion object {
         const val MAX_PINNED = 8
         private const val MAX_RECENT = 40

@@ -16,12 +16,19 @@ class ClipboardPanel(
     private val onPaste: (String) -> Unit,
 ) : LinearLayout(context) {
     private val ui = BoardUi(context)
+    private val settings = BoardSettings(context)
     private val list = LinearLayout(context).apply { orientation = VERTICAL }
     private val scroller = ScrollView(context).apply { addView(list) }
     private val header = ui.panelHeader(context.getString(R.string.clip_panel_title))
+    private val statusBanner =
+        ui.label("", Tokens.TEXT_CAPTION, true).apply {
+            setPadding(ui.dp(Tokens.SPACE_3), ui.dp(Tokens.SPACE_1), ui.dp(Tokens.SPACE_3), ui.dp(Tokens.SPACE_1))
+            visibility = View.GONE
+        }
     private val undoRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
     private var deleted: Clip? = null
     private var confirmingClear = false
+    var historyPaused = false
     private val pasteCurrent =
         ui.icon(R.drawable.ic_paste, context.getString(R.string.clip_paste_current)) {
             try {
@@ -57,6 +64,7 @@ class ClipboardPanel(
         setBackgroundColor(ui.background)
         header.setActions(listOf(pasteCurrent, clear))
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, ui.dp(Tokens.PANEL_HEADER)))
+        addView(statusBanner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(undoRow)
         addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
@@ -115,12 +123,32 @@ class ClipboardPanel(
                 LayoutParams(LayoutParams.WRAP_CONTENT, ui.dp(Tokens.TARGET_MIN)),
             )
         }
+        val savingOn = settings.clipboardHistory
+        val bannerRes =
+            when {
+                clips.isEmpty() -> null
+                !savingOn -> R.string.clip_banner_saving_off
+                historyPaused -> R.string.clip_banner_private_paused
+                else -> null
+            }
+        if (bannerRes != null) {
+            statusBanner.text = context.getString(bannerRes)
+            statusBanner.visibility = View.VISIBLE
+        } else {
+            statusBanner.visibility = View.GONE
+        }
         list.removeAllViews()
         if (clips.isEmpty()) {
+            val emptyRes =
+                when {
+                    !savingOn -> R.string.clip_empty_saving_off
+                    historyPaused -> R.string.clip_empty_private_paused
+                    else -> R.string.clip_empty_state
+                }
             list.addView(
                 ui
                     .label(
-                        context.getString(R.string.clip_empty_state),
+                        context.getString(emptyRes),
                         Tokens.TEXT_ROW,
                         true,
                     ).apply {

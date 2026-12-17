@@ -165,6 +165,17 @@ class StripPlanner(
             contextWords.lastOrNull()?.let { userWords.next(it, policy.language) }.orEmpty()
         }
 
+    private fun userKnows(
+        word: String,
+        policy: StripPolicy,
+    ): Boolean = policy.useLearnedHistory && userWords.knows(word, policy.language)
+
+    private fun userRejects(
+        typed: String,
+        corrected: String,
+        policy: StripPolicy,
+    ): Boolean = policy.useLearnedHistory && userWords.rejects(typed, corrected, policy.language)
+
     private fun matchCase(
         word: String,
         source: String,
@@ -179,7 +190,7 @@ class StripPlanner(
         touches: List<TouchSample?> = emptyList(),
     ): String? {
         if (!policy.autoCorrect || typed.isEmpty() || typed in rejectedCorrections || policy.password) return null
-        if (userWords.knows(typed, policy.language)) return null
+        if (userKnows(typed, policy)) return null
         if (words.state(policy.language) != WordSuggestions.State.READY) return null
         if (policy.language.cased && typed.first().isUpperCase() && !wordStart && typed != "i") return null
         val evidence = if (touches.isEmpty()) null else TouchCorrectionEvidence(touches)
@@ -187,7 +198,7 @@ class StripPlanner(
             words
                 .correction(typed, policy.language, contextWords, policy.dialect, learnedNext(contextWords, policy), evidence)
                 ?.let { matchCase(it, typed, policy) } ?: return null
-        return if (correction == typed || userWords.rejects(typed, correction, policy.language)) null else correction
+        return if (correction == typed || userRejects(typed, correction, policy)) null else correction
     }
 
     fun plan(
@@ -232,7 +243,7 @@ class StripPlanner(
         }
         if (!policy.suggestionsEnabled) {
             // Email/URL fields skip dictionary words but still offer the user's saved email addresses.
-            val addresses = readAddresses()
+            val addresses = if (policy.useLearnedHistory) readAddresses() else null
             if (addresses != null && addresses.matches.isNotEmpty()) {
                 return StripPlan(
                     mode = StripMode.ADDRESSES,
@@ -286,7 +297,7 @@ class StripPlanner(
                 status = StripStatus.STATIC_SUGGESTIONS,
             )
         }
-        val addresses = readAddresses()
+        val addresses = if (policy.useLearnedHistory) readAddresses() else null
         if (addresses != null && addresses.matches.isNotEmpty()) {
             return StripPlan(
                 mode = StripMode.ADDRESSES,
@@ -341,21 +352,21 @@ class StripPlanner(
         // Space only auto-corrects at a word's end, so inside a word the correction is offered, not highlighted.
         val autoCorrection = autoCorrection(typed, context.sentenceStart, context.contextWords, policy, policy.touchesFor(context))
         val hint =
-            if (autoCorrection == null && policy.autoCorrect && !userWords.knows(typed, policy.language)) {
+            if (autoCorrection == null && policy.autoCorrect && !userKnows(typed, policy)) {
                 words.likelyIntended(typed, policy.language)?.let { matchCase(it, typed, policy) }
             } else {
                 null
             }
         // Space missed between two words ("fixxit" → "fix it"): a suggestion only, never applied on space.
         val splitHint =
-            if (!userWords.knows(typed, policy.language)) {
+            if (!userKnows(typed, policy)) {
                 words.splitSuggestion(typed, policy.language, context.contextWords, policy.dialect)
             } else {
                 null
             }
         // A saved phrase starting with the typed word follows the correction; tapping it replaces the word.
         val phrase =
-            if (policy.password || typed.length < 2) {
+            if (policy.password || !policy.useLearnedHistory || typed.length < 2) {
                 null
             } else {
                 readPhrases().firstOrNull { it.length > typed.length && it.startsWith(typed, ignoreCase = true) }
