@@ -15,6 +15,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
     <string name="action_delete">Delete</string>
+    <string name="action_save">Save</string>
     <string name="action_apply">Apply</string>
     <string name="action_default">Default</string>
     <string name="action_undo">Undo</string>
@@ -28,6 +29,7 @@
     <string name="page_appearance">Appearance</string>
     <string name="page_typing">Typing</string>
     <string name="page_privacy">Clipboard &amp; privacy</string>
+    <string name="page_learned_words">Learned words</string>
     <string name="page_phrases">Saved phrases</string>
     <string name="page_playground">Try your keyboard</string>
     <string name="page_about">About mboard</string>
@@ -152,6 +154,26 @@
     <string name="section_private_input">PRIVATE INPUT</string>
     <string name="privacy_shield_note">The keyboard\'s shield toggles a private session for the current app (it resets automatically when you switch apps): clipboard capture, word learning, and emoji history pause, and personal history stays hidden. Password fields and app incognito flags activate protection automatically without blocking Paste or Clipboard history. Masked password fields also suppress key popups.</string>
     <string name="section_clear_data">CLEAR LOCAL DATA</string>
+    <string name="privacy_learned_words_summary">Review, edit or delete words per language</string>
+    <string name="learned_words_off_note">Learning is off. Existing words still suggest.</string>
+    <string name="learned_words_search_hint">Search words</string>
+    <string name="learned_words_search_a11y">Search learned words</string>
+    <string name="learned_words_loading">Loading words…</string>
+    <string name="learned_words_empty">No learned words in %s yet</string>
+    <string name="learned_words_no_match">No words match \'%s\'</string>
+    <plurals name="learned_words_count">
+        <item quantity="one">Typed %d time</item>
+        <item quantity="other">Typed %d times</item>
+    </plurals>
+    <string name="learned_words_not_suggested">Typed once · not suggested yet</string>
+    <string name="learned_words_delete_a11y">Delete %s</string>
+    <string name="learned_words_delete_title">Delete \'%s\'?</string>
+    <string name="learned_words_delete_body">It is removed from suggestions. Typing it again can re-learn it.</string>
+    <string name="learned_words_edit_title">Edit word</string>
+    <string name="learned_words_edit_hint">Word spelling</string>
+    <string name="learned_words_edit_invalid">2 to 32 letters, no digits or spaces</string>
+    <string name="learned_words_merged_toast">Merged with existing \'%s\'</string>
+    <string name="learned_words_missing_toast">Word is no longer in the list</string>
     <string name="privacy_delete_words_title">Delete learned words</string>
     <plurals name="privacy_delete_words_summary">
         <item quantity="one">%d word learned from your typing, plus next-word pairs and remembered correction rejections</item>

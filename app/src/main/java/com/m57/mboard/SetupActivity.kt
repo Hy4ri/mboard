@@ -39,6 +39,7 @@ class SetupActivity : Activity() {
         APPEARANCE(R.string.page_appearance),
         TYPING(R.string.page_typing),
         PRIVACY(R.string.page_privacy),
+        LEARNED_WORDS(R.string.page_learned_words),
         PHRASES(R.string.page_phrases),
         PLAYGROUND(R.string.page_playground),
         ABOUT(R.string.page_about),
@@ -48,7 +49,8 @@ class SetupActivity : Activity() {
     private lateinit var ui: BoardUi
     private lateinit var components: SettingsUi
     private var page = Page.HOME
-    private var scroller: ScrollView? = null
+    private var scroller: View? = null
+    private var learnedWordsLanguage: Language = Languages.ENGLISH
     private var status: TextView? = null
     private var setupActions: LinearLayout? = null
     private var sandbox: EditText? = null
@@ -127,7 +129,7 @@ class SetupActivity : Activity() {
     }
 
     private fun capture() {
-        scrollPositions[page] = scroller?.scrollY ?: 0
+        scrollPositions[page] = (scroller as? ScrollView)?.scrollY ?: 0
         sandbox?.let {
             draft = if (passwordPlayground) "" else it.text.toString()
             playgroundStart = if (passwordPlayground) 0 else it.selectionStart.coerceAtLeast(0)
@@ -248,31 +250,41 @@ class SetupActivity : Activity() {
                 isFocusableInTouchMode = true
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-        val scroll =
-            ScrollView(this).apply {
-                isFillViewport = true
-                addView(
-                    column,
-                    FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-                        gravity = Gravity.CENTER_HORIZONTAL
-                    },
-                )
+        val contentContainer: View =
+            if (page == Page.LEARNED_WORDS) {
+                column
+            } else {
+                ScrollView(this).apply {
+                    isFillViewport = true
+                    addView(
+                        column,
+                        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                            gravity = Gravity.CENTER_HORIZONTAL
+                        },
+                    )
+                }
             }
-        scroller = scroll
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        scroller = contentContainer
+        root.addView(
+            contentContainer,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                if (page == Page.LEARNED_WORDS) gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
         setContentView(root)
         when (page) {
             Page.HOME -> home(column)
             Page.APPEARANCE -> appearance(column)
             Page.TYPING -> typing(column)
             Page.PRIVACY -> privacy(column)
+            Page.LEARNED_WORDS -> learnedWords(column, generation)
             Page.PHRASES -> phrases(column)
             Page.PLAYGROUND -> playground(column)
             Page.ABOUT -> about(column)
         }
         column.requestFocus()
         root.requestApplyInsets()
-        scroll.post {
+        contentContainer.post {
             if (generation != renderGeneration || isFinishing || isDestroyed) return@post
             val editor = if (captureState && focused == page) sandbox ?: phraseEditor else null
             if (editor != null) {
@@ -282,7 +294,7 @@ class SetupActivity : Activity() {
                 editor.setSelection(start.coerceIn(0, editor.length()), end.coerceIn(0, editor.length()))
                 if (hadIme) editor.windowInsetsController?.show(WindowInsets.Type.ime())
             }
-            scroll.scrollTo(0, scrollPositions[page] ?: 0)
+            (contentContainer as? ScrollView)?.scrollTo(0, scrollPositions[page] ?: 0)
         }
         updateStatus()
     }
@@ -681,6 +693,15 @@ class SetupActivity : Activity() {
             components.note(getString(R.string.privacy_shield_note)),
         )
         column.addView(components.section(getString(R.string.section_clear_data)))
+        components.add(
+            column,
+            components.row(
+                getString(R.string.page_learned_words),
+                getString(R.string.privacy_learned_words_summary),
+            ) {
+                navigate(Page.LEARNED_WORDS)
+            },
+        )
         val deleteWordsTitle = getString(R.string.privacy_delete_words_title)
         val generation = renderGeneration
         val deleteWordsRow =
@@ -759,6 +780,26 @@ class SetupActivity : Activity() {
                     }
                 }.also { ui.setEnabledLook(it, emojiCount > 0) },
         )
+    }
+
+    private fun learnedWords(
+        column: LinearLayout,
+        generation: Long,
+    ) {
+        LearnedWordsPage(
+            activity = this,
+            settings = settings,
+            ui = ui,
+            components = components,
+            storeExecutor = storeExecutor,
+            initialLanguage = learnedWordsLanguage,
+            onLanguageSelected = { learnedWordsLanguage = it },
+            dialogContext = ::dialogContext,
+            showDialog = ::showDialog,
+            confirm = ::confirm,
+            toast = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+            isAlive = { generation == renderGeneration && !isFinishing && !isDestroyed },
+        ).mount(column)
     }
 
     private fun phrases(column: LinearLayout) {
