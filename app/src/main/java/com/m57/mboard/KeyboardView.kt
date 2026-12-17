@@ -411,7 +411,10 @@ class KeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         geometry()
-        canvas.drawColor(ui.background)
+        // Ancestors disable clipChildren so top-row popups can overflow; drawColor would paint over the toolbar and strip.
+        paint.style = Paint.Style.FILL
+        paint.color = ui.background
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         val radius = Tokens.RADIUS_KEY * density
         val edge = Tokens.KEY_OUTLINE_WIDTH * density
         cells.forEach { cell ->
