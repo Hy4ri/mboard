@@ -231,4 +231,65 @@ object EnglishWords {
 
     /** Common gaming spelling absent from the selected SCOWL release; no frequency claim. */
     val SUPPLEMENTAL: Set<String> = setOf("respawn")
+
+    /** Bounded English phonetic and horizontal QWERTY first-letter confusion buckets (max 3 scanned). */
+    val FIRST_LETTER_CONFUSIONS: Map<Char, List<Char>> =
+        mapOf(
+            'a' to listOf('e', 'o', 's'),
+            'b' to listOf('v', 'n', 'p'),
+            'c' to listOf('k', 's', 'x'),
+            'd' to listOf('s', 'f', 't'),
+            'e' to listOf('i', 'a', 'r'),
+            'f' to listOf('p', 'g', 'd'),
+            'g' to listOf('j', 'h', 'f'),
+            'h' to listOf('g', 'j', 'w'),
+            'i' to listOf('e', 'y', 'o'),
+            'j' to listOf('g', 'h', 'k'),
+            'k' to listOf('c', 'j', 'l'),
+            'l' to listOf('k', 'o', 'r'),
+            'm' to listOf('n', 'b'),
+            'n' to listOf('k', 'm', 'b'),
+            'o' to listOf('a', 'i', 'p'),
+            'p' to listOf('f', 'o', 'b'),
+            'q' to listOf('k', 'w', 'c'),
+            'r' to listOf('w', 't', 'e'),
+            's' to listOf('c', 'z', 'a'),
+            't' to listOf('r', 'y', 'd'),
+            'u' to listOf('o', 'i', 'y'),
+            'v' to listOf('b', 'c', 'f'),
+            'w' to listOf('r', 'q', 'e'),
+            'x' to listOf('z', 'c', 's'),
+            'y' to listOf('i', 't', 'u'),
+            'z' to listOf('s', 'x', 'a'),
+        )
+
+    /** Single-letter words allowed as the left half of a missed-space split. */
+    val SPLIT_SINGLE_WORDS: Set<String> = setOf("a", "i")
+
+    /** The only 2-letter halves a split may use; fragments such as th, ha, ya, em are not words here. */
+    val SPLIT_SHORT_WORDS: Set<String> =
+        setOf(
+            "an",
+            "in",
+            "on",
+            "of",
+            "to",
+            "it",
+            "is",
+            "at",
+            "be",
+            "me",
+            "my",
+            "we",
+            "he",
+            "so",
+            "no",
+            "do",
+            "go",
+            "up",
+            "us",
+            "or",
+            "as",
+            "by",
+        )
 }

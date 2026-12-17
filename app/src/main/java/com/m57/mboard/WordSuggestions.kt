@@ -109,7 +109,7 @@ class WordSuggestions(
         language: Language,
         limit: Int,
     ): List<String> {
-        if (closed || language.script != Script.LATIN) return emptyList()
+        if (closed || !language.arabiziEnabled) return emptyList()
         val lexicon = arabiziLexicon ?: return emptyList()
         val withDigit = Arabizi.eligible(typed, anyLetters = false)
         // No broad transliteration fallback: ordinary English typos must keep all their alternatives.
@@ -188,17 +188,14 @@ class WordSuggestions(
                     val dialectNext = language.dialect?.let { readLoggedTable(it.nextAsset) }.orEmpty()
 
                     val misspellRules =
-                        if (language.script == Script.LATIN) {
-                            val name = "misspell_rules_en.tsv"
+                        language.misspellRulesAsset?.let { name ->
                             Log.i("mboard.startup", "asset load start: $name")
                             val start = SystemClock.elapsedRealtime()
                             val rules = assets.open(name).bufferedReader().use { EnglishMisspellRules.read(it) }
                             val duration = SystemClock.elapsedRealtime() - start
                             Log.i("mboard.startup", "asset load end: $name duration=${duration}ms")
                             rules
-                        } else {
-                            EnglishMisspellRules.EMPTY
-                        }
+                        } ?: EnglishMisspellRules.EMPTY
                     val neural = if (NeuralReranker.enabled) loadReranker("rerank_${language.code}.bin") else null
                     val dialectNeural =
                         if (NeuralReranker.enabled &&
@@ -1236,7 +1233,7 @@ class WordSuggestions(
 
         // Apostrophe-free input can also be a real word (ill / I'll, wed / we'd). Offer the
         // bundled contraction without treating it as an automatic correction of that valid word.
-        if (language.script == Script.LATIN && typed.all { it.isLetter() }) {
+        if (language.apostropheContractions && typed.all { it.isLetter() }) {
             for (i in 1 until typed.length) {
                 val rawContraction = typed.substring(0, i) + "'" + typed.substring(i)
                 val entry = model.dictionary.exactEntry(rawContraction) ?: continue
@@ -1245,11 +1242,18 @@ class WordSuggestions(
             }
         }
 
-        // Real-word confusions (their/there/they're, then/than, your/you're) compete in the same
-        // context scorer (+ bounded neural LM delta) as strip-only suggestions; never auto-replaced.
+        // Real-word confusions (their/there/they're, then/than, your/you're) and Latin diacritic
+        // variants (esta/está, mas/más) compete in the context scorer (+ bounded neural LM delta)
+        // as strip-only suggestions; never auto-replaced.
         val lowerForConfusion = typed.lowercase(Locale.ROOT)
         val confusionAlternatives =
-            if (language.script == Script.LATIN) language.confusions[lowerForConfusion].orEmpty() else emptyList()
+            if (language.script == Script.LATIN) {
+                val base = language.confusions[lowerForConfusion].orEmpty()
+                val variants = if (language.foldDiacritics) model.dictionary.spellingVariants(typed) else emptyList()
+                if (variants.isEmpty()) base else (base + variants).distinctBy(::candidateKey)
+            } else {
+                emptyList()
+            }
         val confusionDeltas = HashMap<String, Double>()
         if (confusionAlternatives.isNotEmpty()) {
             val typedProb = scorer.probability(typed)
@@ -1296,7 +1300,7 @@ class WordSuggestions(
                     typed,
                     3,
                     dialect,
-                    includeFirstLetterNeighbors = language.script == Script.LATIN,
+                    includeFirstLetterNeighbors = language.firstLetterConfusions.isNotEmpty(),
                 )
             distant.forEachIndexed { index, c ->
                 scores[c.word] = -index.toDouble()

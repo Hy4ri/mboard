@@ -798,7 +798,7 @@ class MboardService : InputMethodService() {
                 updateAuxiliary()
             }
         }
-        if (settings.arabiziSuggestions && requestedLanguage.script == Script.LATIN) {
+        if (settings.arabiziSuggestions && requestedLanguage.arabiziEnabled) {
             words.loadArabizi {
                 if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                     mode == Mode.KEYS && isInputViewShown

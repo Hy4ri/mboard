@@ -53,6 +53,24 @@ class Language(
     val misspellings: Map<String, String> = emptyMap(),
     /** Valid surface forms used only to prevent destructive corrections, not as ranked completions. */
     val knownFormsAsset: String? = null,
+    /** Fold Latin vowel diacritics (áéíóúü -> aeiouu) into canonical keys while keeping surface forms. */
+    val foldDiacritics: Boolean = false,
+    /** Optional substring misspelling-rules asset for strip-only recovery. */
+    val misspellRulesAsset: String? = null,
+    /** Enable English Metaphone-style consonant-skeleton recovery. */
+    val englishPhonetics: Boolean = false,
+    /** Enable Franco/Arabizi lookup on this layout when the user turns it on. */
+    val arabiziEnabled: Boolean = false,
+    /** Allow inserting an apostrophe into a letter-only word to match bundled contractions. */
+    val apostropheContractions: Boolean = false,
+    /** Valid single-letter left halves for missed-space splits. */
+    val splitSingleWords: Set<String> = emptySet(),
+    /** Valid 2-letter halves for missed-space splits. */
+    val splitShortWords: Set<String> = emptySet(),
+    /** Bounded first-letter confusion buckets for distant completion recovery. */
+    val firstLetterConfusions: Map<Char, List<Char>> = emptyMap(),
+    /** Low-cost non-adjacent letter substitution pairs (e.g. n <-> ñ). */
+    val letterPairs: Map<Char, Char> = emptyMap(),
 ) {
     val layout = Layout.letters(keyRows, stretch)
     private val rows: List<List<String>> = keyRows.map { row -> row.map(KeySpec::code) }
@@ -178,6 +196,13 @@ object Languages {
             confusions = EnglishWords.CONFUSIONS,
             keepAsTyped = EnglishWords.SLANG,
             supplementalWords = EnglishWords.SUPPLEMENTAL,
+            misspellRulesAsset = "misspell_rules_en.tsv",
+            englishPhonetics = true,
+            arabiziEnabled = true,
+            apostropheContractions = true,
+            splitSingleWords = EnglishWords.SPLIT_SINGLE_WORDS,
+            splitShortWords = EnglishWords.SPLIT_SHORT_WORDS,
+            firstLetterConfusions = EnglishWords.FIRST_LETTER_CONFUSIONS,
         )
 
     val ARABIC =
