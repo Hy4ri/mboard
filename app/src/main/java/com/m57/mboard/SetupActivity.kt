@@ -686,6 +686,22 @@ class SetupActivity : Activity() {
                 }
             },
         )
+        components.add(
+            column,
+            components.row(
+                getString(R.string.privacy_delete_emoji_title),
+                getString(R.string.privacy_delete_emoji_summary),
+                destructive = true,
+            ) {
+                confirm(
+                    getString(R.string.privacy_delete_emoji_confirm_title),
+                    getString(R.string.privacy_delete_emoji_confirm_body),
+                ) {
+                    EmojiHistory(this).clearAll()
+                    toast(R.string.toast_emoji_deleted)
+                }
+            },
+        )
     }
 
     private fun phrases(column: LinearLayout) {

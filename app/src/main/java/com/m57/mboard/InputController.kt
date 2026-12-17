@@ -285,11 +285,11 @@ class InputController(
     fun space(): Boolean {
         finishComposing()
         val now = host.now()
-        val before = port.textBefore(3).orEmpty()
         val canPeriod =
-            host.doubleSpacePeriod && lastSpace != 0L && now - lastSpace < 600 &&
-                before.endsWith(" ") && before.dropLast(1).lastOrNull()?.isLetterOrDigit() == true &&
-                !port.hasSelection()
+            host.doubleSpacePeriod && lastSpace != 0L && now - lastSpace < 600 && !port.hasSelection() &&
+                port.textBefore(3).orEmpty().let { before ->
+                    before.endsWith(" ") && before.dropLast(1).lastOrNull()?.isLetterOrDigit() == true
+                }
         if (canPeriod) {
             port.beginBatch()
             try {

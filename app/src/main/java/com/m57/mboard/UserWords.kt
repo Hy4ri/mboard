@@ -75,6 +75,7 @@ class UserWords
         private val dirtyWords = HashSet<Language>()
         private val dirtyPairs = HashSet<Language>()
         private val dirtyRejections = HashSet<Language>()
+        private var discarded = false
         private var clock = 0L
 
         private fun key(word: String) = word.lowercase(Locale.ROOT)
@@ -213,7 +214,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (!pairable(word)) return
+                if (discarded || !pairable(word)) return
                 val wordKey = key(word)
                 if (word.length >= 2) {
                     bumpWord(words(language), wordKey, word)
@@ -283,7 +284,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
+                if (discarded || !validRejectionString(typed) || !validRejectionString(corrected)) return
                 val kTyped = key(typed)
                 val kCorrected = key(corrected)
                 if (kTyped == kCorrected) return
@@ -327,7 +328,7 @@ class UserWords
             language: Language,
         ) {
             synchronized(lock) {
-                if (!validRejectionString(typed) || !validRejectionString(corrected)) return
+                if (discarded || !validRejectionString(typed) || !validRejectionString(corrected)) return
                 val kTyped = key(typed)
                 val kCorrected = key(corrected)
                 if (kTyped == kCorrected) return
@@ -406,7 +407,7 @@ class UserWords
 
         fun save() {
             synchronized(lock) {
-                if (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty()) return
+                if (discarded || (dirtyWords.isEmpty() && dirtyPairs.isEmpty() && dirtyRejections.isEmpty())) return
                 val edit = prefs.edit()
                 for (language in dirtyWords) {
                     loaded[language]?.let { edit.putString(pref(language), jsonWords(it)) }
@@ -459,6 +460,19 @@ class UserWords
                 )
             }
             return json.toString()
+        }
+
+        /** Prevent an obsolete in-memory instance from flushing stale dirty tables after a reset. */
+        fun discard() {
+            synchronized(lock) {
+                discarded = true
+                loaded.clear()
+                loadedPairs.clear()
+                loadedRejections.clear()
+                dirtyWords.clear()
+                dirtyPairs.clear()
+                dirtyRejections.clear()
+            }
         }
 
         fun clear() {

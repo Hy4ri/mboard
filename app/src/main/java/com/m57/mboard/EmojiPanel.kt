@@ -21,6 +21,7 @@ class EmojiPanel(
     context: Context,
     onSearch: () -> Unit,
     onPick: (String) -> Unit,
+    private val onHistoryChanged: () -> Unit = {},
 ) : LinearLayout(context) {
     private val ui = BoardUi(context)
     private val history = EmojiHistory(context)
@@ -43,8 +44,13 @@ class EmojiPanel(
             }
         }
     var recordingEnabled = true
+    var privateMode = false
     var loadFailed = false
-    private val adapter = EmojiAdapter(ui, history, { recordingEnabled }, onPick, ::updateItems)
+    private val adapter =
+        EmojiAdapter(ui, history, { recordingEnabled }, onPick) {
+            updateItems()
+            onHistoryChanged()
+        }
     private val searchButton =
         ui.icon(R.drawable.ic_search, context.getString(R.string.emoji_search_hint)) { onSearch() }
     private val clear =
@@ -54,6 +60,7 @@ class EmojiPanel(
                 history.clearRecent()
                 confirmingClear = false
                 refresh()
+                onHistoryChanged()
             } else {
                 confirmingClear = true
                 updateClear()
@@ -100,7 +107,7 @@ class EmojiPanel(
     }
 
     private fun updateClear() {
-        val hasRecent = history.recent().isNotEmpty()
+        val hasRecent = !privateMode && history.recent().isNotEmpty()
         ui.setEnabledLook(clear, hasRecent)
         clear.background = ui.ripple(if (confirmingClear) ui.accent else android.graphics.Color.TRANSPARENT)
         clear.imageTintList = ColorStateList.valueOf(if (confirmingClear) ui.onAccent else ui.text)
@@ -182,8 +189,8 @@ class EmojiPanel(
     private fun updateItems() {
         val values =
             when (active) {
-                "Favorites" -> history.favorites().mapNotNull(byText::get)
-                "Recent" -> history.sidePanel().mapNotNull(byText::get)
+                "Favorites" -> if (privateMode) emptyList() else history.favorites().mapNotNull(byText::get)
+                "Recent" -> if (privateMode) emptyList() else history.sidePanel().mapNotNull(byText::get)
                 "All" -> all
                 else -> all.filter { it.category == active }
             }
@@ -192,6 +199,8 @@ class EmojiPanel(
                 when {
                     loadFailed -> R.string.emoji_data_unavailable
                     !Emojis.ready -> R.string.emoji_loading
+                    privateMode && active == "Recent" -> R.string.emoji_private_recent
+                    privateMode && active == "Favorites" -> R.string.emoji_private_favorites
                     active == "Recent" -> R.string.emoji_empty_recent
                     active == "Favorites" -> R.string.emoji_empty_favorites
                     else -> R.string.emoji_empty_category
