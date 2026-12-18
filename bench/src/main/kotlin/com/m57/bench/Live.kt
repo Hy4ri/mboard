@@ -127,6 +127,7 @@ internal class Editor(
                 override fun now() = clock()
             },
         )
+    private var lastCaret = field.caret
     val text get() = field.text
     lateinit var caret: Strip.Caret
         private set
@@ -145,6 +146,9 @@ internal class Editor(
 
     /** Shift follows the text, as MboardService.updateCapitalization does after every edit. */
     private fun refresh() {
+        val prev = lastCaret
+        lastCaret = field.caret
+        input.caretMoved(prev, field.caret, field.caret, field.composingStart, field.composingEnd)
         strip.shifted = autoCapitalize && sentenceCaps(text)
         caret = Strip.Caret(input.context())
         shown = strip.show(caret)
@@ -157,13 +161,20 @@ internal class Editor(
         input.forgetCorrection()
         var note: String? = null
         if (key in InputController.SEPARATORS) {
-            input.beforeSeparator(key)?.let {
+            val text =
+                when {
+                    key == Keys.SPACE -> " "
+                    strip.shifted -> key.uppercase(Locale.ROOT)
+                    else -> key
+                }
+            val outcome = input.separator(text, key, pickedTail)
+            outcome.correction?.let {
                 corrections++
                 note = "auto-corrected ${it.original} → ${it.corrected}"
             }
-        }
-        if (key == Keys.SPACE) {
-            if (input.space()) note = (note?.plus(" · ") ?: "") + "double space → period"
+            if (outcome.doubleSpacePeriod) {
+                note = (note?.plus(" · ") ?: "") + "double space → period"
+            }
         } else {
             input.character(if (strip.shifted) key.uppercase(Locale.ROOT) else key, key, pickedTail)
         }
