@@ -13,7 +13,7 @@ import android.widget.LinearLayout
 /** Persistent, explicitly sized targets: updates never tear down a row during a tap. */
 class SuggestionStrip(
     context: Context,
-    private val onPick: (String, String, Long) -> Unit,
+    private val onPick: (String, String, Long, Long) -> Unit,
 ) : LinearLayout(context) {
     private val ui = BoardUi(context)
 
@@ -21,6 +21,7 @@ class SuggestionStrip(
         val word: String,
         val prefix: String,
         val editor: Long,
+        val editToken: Long,
     )
 
     private val choices = arrayOfNulls<Choice>(3)
@@ -52,7 +53,7 @@ class SuggestionStrip(
                     .button("") {
                         val picked = pressedChoices[index] ?: choices[index]
                         pressedChoices[index] = null
-                        picked?.let { onPick(it.word, it.prefix, it.editor) }
+                        picked?.let { onPick(it.word, it.prefix, it.editor, it.editToken) }
                     }.apply {
                         snapshotChoiceOnTouch(index)
                         maxLines = 1
@@ -98,6 +99,7 @@ class SuggestionStrip(
         prefix: String,
         editor: Long,
         message: String,
+        editToken: Long = 0L,
         highlightFirst: Boolean = false,
         /** Saved e-mail addresses: keep the domain visible by cutting the middle of a long chip. */
         addresses: Boolean = false,
@@ -122,7 +124,7 @@ class SuggestionStrip(
         buttons.forEachIndexed { index, button ->
             val rank = SLOT_ORDER[index]
             val word = visible.getOrNull(rank)
-            choices[index] = word?.let { Choice(it, prefix, editor) }
+            choices[index] = word?.let { Choice(it, prefix, editor, editToken) }
             val correction = highlightFirst && rank == 0 && word != null
             val display = word.orEmpty()
             if (button.text != display) {

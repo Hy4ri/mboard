@@ -82,6 +82,12 @@ class InputController(
         val separator: String,
     )
 
+    /** Outcome of a separator key: an auto-correction applied atomically and/or a double-space period. */
+    data class SeparatorOutcome(
+        val correction: Correction? = null,
+        val doubleSpacePeriod: Boolean = false,
+    )
+
     var lastCorrection: Correction? = null
         private set
     private var lastSpace = 0L
@@ -104,6 +110,7 @@ class InputController(
         if (matchesTrackedToken(context)) trackedTouches.toList() else emptyList()
 
     private var composingWord = ""
+    private var composingConfirmed = false
     var composingBroken = false
         private set
 
@@ -119,6 +126,7 @@ class InputController(
         pickedSpaceTail = null
         lastCorrection = null
         composingWord = ""
+        composingConfirmed = false
         if (clearFallback) composingBroken = false
     }
 
@@ -126,6 +134,7 @@ class InputController(
     fun finishComposing() {
         if (composingWord.isNotEmpty()) {
             composingWord = ""
+            composingConfirmed = false
             port.finishComposing()
         }
     }
@@ -143,9 +152,10 @@ class InputController(
     }
 
     /**
-     * Selection and candidate update from the editor. A caret jump clears undo and finishes composing;
-     * if the editor drops our active composing span (candidatesStart/End == -1), fall back to commit-only
-     * for the rest of this field session.
+     * Selection and candidate update from the editor. Confirms the active composing span only when the
+     * editor reports exact bounds ending at the caret and matching text; a caret move away from the span
+     * finishes composing, and a dropped span (candidatesStart/End == -1) falls back to commit-only for
+     * the rest of this field session.
      */
     fun caretMoved(
         oldStart: Int,
@@ -161,18 +171,34 @@ class InputController(
             forgetTouchEvidence()
         }
         if (composingWord.isNotEmpty()) {
+            val hasSpan = candidatesStart >= 0 && candidatesEnd > candidatesStart
             val jumped = newStart != newEnd || kotlin.math.abs(newStart - oldStart) > composingWord.length + 2
             when {
-                jumped -> {
+                newStart != newEnd -> {
                     finishComposing()
                 }
 
-                candidatesStart < 0 || candidatesEnd < 0 || candidatesStart == candidatesEnd -> {
+                hasSpan && candidatesEnd == newStart && candidatesEnd - candidatesStart == composingWord.length -> {
+                    val current = readContext()
+                    if (current.status in TOUCHABLE_CARET && current.suffix.isEmpty() && current.prefix == composingWord) {
+                        composingConfirmed = true
+                    } else {
+                        finishComposing()
+                    }
+                }
+
+                !hasSpan && !jumped -> {
                     // The report may be stale, so the editor can still hold our span: close it, or the next
                     // commitText would replace the letters already typed.
                     composingWord = ""
+                    composingConfirmed = false
                     composingBroken = true
                     port.finishComposing()
+                }
+
+                else -> {
+                    // Caret moved away from the span end, jumped, or span length diverged from composingWord.
+                    finishComposing()
                 }
             }
         }
@@ -196,13 +222,15 @@ class InputController(
     }
 
     /**
-     * Backspace while a composing word is active removes its last code point inside the composing span
-     * (or clears the span on the last character) so the editor never needs a synthetic DEL key event.
+     * Backspace while a confirmed composing word is active removes its last code point inside the
+     * composing span (or clears the span on the last character) so the editor never needs a synthetic
+     * DEL key event. Unconfirmed spans are closed and fall back to normal deletion so editors that
+     * dropped the span never no-op or insert text.
      */
     fun backspaceComposing(): Boolean {
         forgetTouchEvidence()
         if (composingWord.isEmpty()) return false
-        if (port.hasSelection() || port.textBefore(composingWord.length) != composingWord) {
+        if (!composingConfirmed || port.hasSelection() || port.textBefore(composingWord.length) != composingWord) {
             finishComposing()
             return false
         }
@@ -210,17 +238,21 @@ class InputController(
         val next = composingWord.substring(0, cut)
         return if (next.isEmpty()) {
             composingWord = ""
+            composingConfirmed = false
             if (!port.commit("")) {
                 composingBroken = true
+                port.finishComposing()
                 false
             } else {
                 true
             }
         } else if (port.setComposing(next)) {
             composingWord = next
+            composingConfirmed = false
             true
         } else {
             composingWord = ""
+            composingConfirmed = false
             composingBroken = true
             port.finishComposing()
             false
@@ -233,50 +265,77 @@ class InputController(
         lastCorrection = null
         val tail = last.corrected + last.separator
         if (port.textBefore(tail.length) != tail || port.hasSelection()) return null
-        composingWord = ""
+        finishComposing()
+        var restored = false
         port.beginBatch()
         try {
             if (!port.deleteSurrounding(tail.length, 0)) return null
             if (useComposing && last.original.isNotEmpty() && last.original.all(StripPlanner::wordChar)) {
                 if (port.setComposing(last.original)) {
                     composingWord = last.original
+                    composingConfirmed = false
+                    restored = true
                 } else {
                     composingBroken = true
-                    port.commit(last.original)
+                    restored = port.commit(last.original)
                 }
             } else {
-                port.commit(last.original)
+                restored = port.commit(last.original)
             }
         } finally {
             port.endBatch()
         }
+        if (!restored) return null
         rejectedCorrections += last.original
         learn(last.original, null)
         planner.rejectCorrection(last.original, last.corrected, host.language, host.learningAllowed())
         return last
     }
 
-    /** Before a separator is committed: correct the word at the caret (or finish composing) and learn what was typed. */
-    fun beforeSeparator(separator: String): Correction? {
-        val before = context()
-        val touches = touchSamples(before)
+    /**
+     * Apply a separator key ([Keys.SPACE] or punctuation in [SEPARATORS]). When auto-correction applies,
+     * the corrected word and separator are committed together in one replacement so async editors never
+     * split them across separate IPC calls.
+     */
+    fun separator(
+        text: String,
+        key: String,
+        pickedTail: String?,
+        allowAutoCorrect: Boolean = true,
+    ): SeparatorOutcome {
+        val before = if (allowAutoCorrect) context() else null
+        val touches = if (before != null) touchSamples(before) else emptyList()
         forgetTouchEvidence()
         // A separator inside a word splits it; correcting the first half would mangle it.
-        if (before.suffix.isEmpty()) {
-            if (host.autoCorrectActive) {
-                val typed = before.prefix
-                val corrected = planner.autoCorrection(typed, before.sentenceStart, before.contextWords, host.policy(), touches)
-                if (corrected != null && replaceBeforeCursor(typed, corrected)) {
-                    lastCorrection = Correction(typed, corrected, separator)
+        if (before != null && before.suffix.isEmpty()) {
+            val typed = before.prefix
+            val corrected =
+                if (host.autoCorrectActive) {
+                    planner.autoCorrection(typed, before.sentenceStart, before.contextWords, host.policy(), touches)
+                } else {
+                    null
                 }
+            if (corrected != null && replaceBeforeCursor(typed, corrected + text)) {
+                val correction = Correction(typed, corrected, text)
+                lastCorrection = correction
+                if (key == Keys.SPACE) lastSpace = host.now()
+                learn(corrected, before.contextWords.lastOrNull())
+                return SeparatorOutcome(correction = correction)
             }
             finishComposing()
             // Splitting a word inside teaches nothing: the half before the caret is not a word the user typed.
-            learn(lastCorrection?.corrected ?: before.prefix, before.contextWords.lastOrNull())
+            learn(before.prefix, before.contextWords.lastOrNull())
         } else {
             finishComposing()
         }
-        return lastCorrection
+        val period =
+            if (key == Keys.SPACE) {
+                space()
+            } else {
+                character(text, key, pickedTail)
+                false
+            }
+        return SeparatorOutcome(doubleSpacePeriod = period)
     }
 
     /** Space key; returns true when it turned a double space into a period. */
@@ -289,24 +348,29 @@ class InputController(
                     before.endsWith(" ") && before.dropLast(1).lastOrNull()?.isLetterOrDigit() == true
                 }
         if (canPeriod) {
+            var replaced = false
             port.beginBatch()
             try {
-                if (port.deleteSurrounding(1, 0)) port.commit(". ")
+                if (port.deleteSurrounding(1, 0)) {
+                    replaced = port.commit(". ")
+                    if (!replaced) port.commit(" ")
+                }
             } finally {
                 port.endBatch()
             }
-            lastSpace = 0L
-        } else {
-            port.commit(" ")
-            lastSpace = now
+            if (replaced) {
+                lastSpace = 0L
+                return true
+            }
         }
-        return canPeriod
+        port.commit(" ")
+        lastSpace = now
+        return false
     }
 
     /**
      * A letter, digit, symbol or non-space separator. Only the separator we inserted on a pick is
-     * absorbed, never a manually typed space; this runs after [beforeSeparator] so an explicit literal
-     * pick is not corrected again.
+     * absorbed, never a manually typed space.
      */
     fun character(
         text: String,
@@ -343,8 +407,11 @@ class InputController(
             finishComposing()
             port.beginBatch()
             try {
-                port.deleteSurrounding(1, 0)
-                port.commit(text)
+                if (port.deleteSurrounding(1, 0)) {
+                    if (!port.commit(text)) port.commit(" ")
+                } else {
+                    port.commit(text)
+                }
             } finally {
                 port.endBatch()
             }
@@ -354,22 +421,25 @@ class InputController(
             useComposing && key !in SEPARATORS && text.isNotEmpty() && text.all(StripPlanner::wordChar)
         if (canCompose) {
             val context = prior ?: context()
-            if (context.status != StripPlanner.CaretStatus.SELECTION_ACTIVE &&
+            if (context.status in TOUCHABLE_CARET &&
                 context.suffix.isEmpty() && context.prefix.length + text.length <= StripPlanner.MAX_WORD_CHARS
             ) {
-                if (composingWord.isNotEmpty() && context.prefix == composingWord) {
+                if (composingConfirmed && composingWord.isNotEmpty() && context.prefix == composingWord) {
                     val next = composingWord + text
                     if (port.setComposing(next)) {
                         composingWord = next
+                        composingConfirmed = false
                         record(true)
                         return
                     }
                     composingWord = ""
+                    composingConfirmed = false
                     composingBroken = true
                     port.finishComposing()
-                } else if (context.prefix.isEmpty()) {
+                } else if (composingWord.isEmpty() && context.prefix.isEmpty()) {
                     if (port.setComposing(text)) {
                         composingWord = text
+                        composingConfirmed = false
                         record(true)
                         return
                     }
@@ -387,9 +457,9 @@ class InputController(
     }
 
     /**
-     * Replace [expected] immediately before the caret. When [expected] is the active composing span,
-     * [EditorPort.commit] replaces it directly; otherwise delete-then-commit is used and a failed
-     * commit restores the word.
+     * Replace [expected] immediately before the caret. When [expected] is a confirmed active composing
+     * span, [EditorPort.commit] replaces it directly; otherwise the span is finished and delete-then-commit
+     * is used (restoring the word if commit fails).
      */
     fun replaceBeforeCursor(
         expected: String,
@@ -398,12 +468,15 @@ class InputController(
         forgetTouchEvidence()
         if (expected.isEmpty() || port.hasSelection()) return false
         if (port.textBefore(expected.length) != expected) return false
-        if (composingWord.isNotEmpty() && composingWord == expected) {
+        if (composingConfirmed && composingWord == expected) {
             composingWord = ""
+            composingConfirmed = false
             if (port.commit(replacement)) return true
             composingBroken = true
+            port.finishComposing()
+        } else {
+            finishComposing()
         }
-        finishComposing()
         port.beginBatch()
         try {
             if (!port.deleteSurrounding(expected.length, 0)) return false
