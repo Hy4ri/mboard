@@ -174,7 +174,25 @@ class StripPlanner(
         typed: String,
         corrected: String,
         policy: StripPolicy,
-    ): Boolean = policy.useLearnedHistory && userWords.rejects(typed, corrected, policy.language)
+    ): Boolean {
+        if (!policy.useLearnedHistory) return false
+        val minCount = if (words.isLikelyTypo(typed, policy.language)) LIKELY_TYPO_REJECTION_COUNT else 1
+        return userWords.rejects(typed, corrected, policy.language, minCount)
+    }
+
+    fun isLikelyTypo(
+        word: String,
+        language: Language,
+    ): Boolean = words.isLikelyTypo(word, language)
+
+    fun userRejectsConfirmed(
+        typed: String,
+        corrected: String,
+        language: Language,
+    ): Boolean {
+        val minCount = if (words.isLikelyTypo(typed, language)) LIKELY_TYPO_REJECTION_COUNT else 1
+        return userWords.rejects(typed, corrected, language, minCount)
+    }
 
     private fun matchCase(
         word: String,
@@ -428,8 +446,14 @@ class StripPlanner(
         previous: String?,
         language: Language,
         learningAllowed: Boolean,
+        explicit: Boolean = false,
+        sentenceStart: Boolean = false,
     ) {
         if (!learningAllowed || word.isEmpty()) return
+        if (!explicit) {
+            val midSentenceCapitalized = language.cased && word.first().isUpperCase() && !sentenceStart
+            if (!midSentenceCapitalized && words.isLikelyTypo(word, language)) return
+        }
         userWords.record(word, previous, language)
     }
 
@@ -438,9 +462,10 @@ class StripPlanner(
         corrected: String,
         language: Language,
         learningAllowed: Boolean,
+        confirmed: Boolean = false,
     ) {
         if (!learningAllowed) return
-        userWords.reject(typed, corrected, language)
+        userWords.reject(typed, corrected, language, weight = if (confirmed) LIKELY_TYPO_REJECTION_COUNT else 1)
         userWords.save()
     }
 
@@ -459,6 +484,7 @@ class StripPlanner(
         const val CONTEXT_CHARS = 120
         const val CONTEXT_WORDS = 16
         const val MAX_WORD_CHARS = 64
+        private const val LIKELY_TYPO_REJECTION_COUNT = 2
         private val WHITESPACE = Regex("\\s+")
 
         fun wordChar(char: Char): Boolean =

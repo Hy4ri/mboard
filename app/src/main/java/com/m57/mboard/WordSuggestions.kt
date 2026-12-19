@@ -405,6 +405,34 @@ class WordSuggestions(
             typed: String,
             candidate: String,
         ): Double
+
+        fun spaceProximityWeight(
+            typed: String,
+            splitIndex: Int,
+        ): Double = 0.0
+
+        fun nearNeighbors(index: Int): List<Char> = emptyList()
+    }
+
+    /** True when an unknown word is 1 plausible keyboard slip from a top common word. */
+    fun isLikelyTypo(
+        word: String,
+        language: Language,
+    ): Boolean {
+        if (closed || word.isEmpty()) return false
+        return model(language)?.dictionary?.hasLikelyTypoTarget(word) == true
+    }
+
+    /** Normalized next-letter frequency shares after [prefix] for subtle tap-time key gravity. */
+    fun nextLetterWeights(
+        prefix: String,
+        language: Language,
+        dialectOn: Boolean = false,
+    ): Map<Char, Float> {
+        if (closed || prefix.isEmpty()) return emptyMap()
+        val model = model(language) ?: return emptyMap()
+        val dialect = dialectOn && language.dialect != null
+        return model.dictionary.nextLetterWeights(prefix, dialect)
     }
 
     data class WordEvaluation(
@@ -438,7 +466,7 @@ class WordSuggestions(
         val exactCandidates = model.dictionary.completions(typed, 8, dialect)
         val rawSplit =
             if (!userKnowsTyped) {
-                splitSuggestionFrom(typed, language, context, dialect, model, scorer, exactCandidates)
+                splitSuggestionFrom(typed, language, context, dialect, model, scorer, exactCandidates, evidence)
             } else {
                 null
             }
@@ -451,7 +479,7 @@ class WordSuggestions(
                     } else {
                         correctionReading(typed, language, context, dialect, model, scorer, evidence)
                     }
-                val guarded = applyCorrectionGuards(typed, reading, language, context, model, scorer)
+                val guarded = applyCorrectionGuards(typed, reading, language, context, model, scorer, evidence)
                 if (guarded != null && shouldVetoCorrectionForSplit(typed, guarded, rawSplit, language, scorer)) {
                     splitVetoedCorrection = true
                     null
@@ -502,8 +530,8 @@ class WordSuggestions(
         val dialect = dialectOn && language.dialect != null
         val scorer = Scorer(model, context, language, dialect, learned, emptyMap())
         val reading = correctionReading(word, language, context, dialect, model, scorer, evidence) ?: return null
-        val guarded = applyCorrectionGuards(word, reading, language, context, model, scorer) ?: return null
-        val split = splitSuggestionFrom(word, language, context, dialect, model, scorer)
+        val guarded = applyCorrectionGuards(word, reading, language, context, model, scorer, evidence) ?: return null
+        val split = splitSuggestionFrom(word, language, context, dialect, model, scorer, evidence = evidence)
         return if (shouldVetoCorrectionForSplit(word, guarded, split, language, scorer)) null else guarded
     }
 
@@ -514,9 +542,16 @@ class WordSuggestions(
         context: List<String>,
         model: Model,
         scorer: Scorer,
+        evidence: CorrectionEvidence? = null,
     ): String? {
         if (reading == null) return null
-        if (model.dictionary.hasCompetingReading(word, reading)) return null
+        if (model.dictionary.hasCompetingReading(word, reading)) {
+            val strongEqualLenTouch =
+                evidence != null &&
+                    reading.length == word.length &&
+                    evidence.logWeight(word, reading) >= TOUCH_OVERRIDE_COMPETING_MIN
+            if (!strongEqualLenTouch) return null
+        }
         if (context.isEmpty()) return reading
         val key = matchKey(reading)
         // Veto the winner rather than promote a runner-up that did not earn an automatic commit.
@@ -540,7 +575,13 @@ class WordSuggestions(
             return arabicCorrectionReading(word, context, dialect, model, scorer, evidence)
         }
         val options = model.dictionary.latinReadings(word)
-        if (options.isEmpty()) return null
+        if (options.isEmpty()) {
+            if (evidence != null) {
+                rareWordTouchCorrection(word, language, context, dialect, model, scorer, evidence)?.let { return it }
+                twoSlipTouchCorrection(word, language, context, dialect, model, scorer, evidence)?.let { return it }
+            }
+            return null
+        }
         val tier = options[0].tier
         if (tier == WordDictionary.EditTier.EXACT_CONTRACTION) return options[0].word
         if (tier == WordDictionary.EditTier.ONE_EDIT_ADJACENT && options.size == 1) return options[0].word
@@ -580,7 +621,8 @@ class WordSuggestions(
             if (evidence == null) {
                 neutralWinner
             } else {
-                val touchScores = scores.mapIndexed { i, score -> score + evidence.logWeight(word, options[i].word) }
+                val touchWeights = DoubleArray(options.size) { i -> evidence.logWeight(word, options[i].word) }
+                val touchScores = scores.mapIndexed { i, score -> score + touchWeights[i] }
                 val touchWinner = if (options.size == 1) 0 else confidentCorrection(touchScores, minGap)
                 when {
                     touchWinner == null -> {
@@ -588,12 +630,27 @@ class WordSuggestions(
                     }
 
                     neutralWinner != null -> {
-                        if (touchWinner == neutralWinner) neutralWinner else null
+                        if (touchWinner == neutralWinner) {
+                            neutralWinner
+                        } else if (touchWeights[touchWinner] >= TOUCH_FLIP_MIN_GAIN &&
+                            touchWeights[neutralWinner] <= 0.0 &&
+                            touchScores[touchWinner] - touchScores[neutralWinner] >= minGap
+                        ) {
+                            touchWinner
+                        } else {
+                            null
+                        }
                     }
 
                     else -> {
                         val bestNeutral = scores.max()
-                        if (bestNeutral - scores[touchWinner] <= TOUCH_TIE_BREAK_MARGIN) touchWinner else null
+                        val allowedMargin =
+                            if (touchWeights[touchWinner] >= TOUCH_STRONG_TIE_GAIN) {
+                                TOUCH_STRONG_TIE_BREAK_MARGIN
+                            } else {
+                                TOUCH_TIE_BREAK_MARGIN
+                            }
+                        if (bestNeutral - scores[touchWinner] <= allowedMargin) touchWinner else null
                     }
                 }
             } ?: return null
@@ -601,6 +658,127 @@ class WordSuggestions(
         if (minFreq > 0L && model.dictionary.frequency(winner.word) < minFreq) return null
         if (tier == WordDictionary.EditTier.TWO_EDIT_RESTRICTED && winner.channelWeight < TWO_EDIT_MIN_WEIGHT) return null
         return winner.word
+    }
+
+    /**
+     * Guarded touch+context recovery for rare real-word blockers (hou -> you, ans -> and, ger -> get)
+     * and rare 2-letter misclicks (ti -> to, fo -> do). Never fires without strong physical tap lean
+     * toward the neighbor key.
+     */
+    private fun rareWordTouchCorrection(
+        word: String,
+        language: Language,
+        context: List<String>,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        evidence: CorrectionEvidence,
+    ): String? {
+        if (language.script != Script.LATIN) return null
+        val options = model.dictionary.rareWordAdjacentOptions(word)
+        if (options.isEmpty()) return null
+        if (scorer.contextCount(word) > 0L) return null
+        val minTouchGain = if (word.length == 2) RARE_TWO_LETTER_MIN_TOUCH else RARE_REAL_WORD_MIN_TOUCH
+        val lmScorer = neuralFor(model, dialect)?.scorer(context)
+        val typedLogit = lmScorer?.invoke(word)
+        val typedScore = ln(scorer.probability(word, includeUserWords = false))
+
+        var bestIdx = -1
+        var bestScore = Double.NEGATIVE_INFINITY
+        var runnerScore = Double.NEGATIVE_INFINITY
+        var bestTouch = 0.0
+        var bestLmDelta = 0.0
+
+        for (i in options.indices) {
+            val cand = options[i].word
+            val touchGain = evidence.logWeight(word, cand)
+            val freq = model.dictionary.frequency(cand)
+            val channelWeight = if (freq > 0L) (options[i].score / freq).coerceIn(1e-6, 1.0) else 0.5
+            val lmDelta =
+                if (typedLogit != null) {
+                    lmScorer(cand)?.let {
+                        (NeuralReranker.correctionWeight * (it - typedLogit)).coerceIn(-NEURAL_CORRECTION_CAP, NEURAL_CORRECTION_CAP)
+                    } ?: 0.0
+                } else {
+                    0.0
+                }
+            val score = ln(scorer.probability(cand, includeUserWords = false)) + ln(channelWeight) + lmDelta + touchGain
+            if (score > bestScore) {
+                runnerScore = bestScore
+                bestScore = score
+                bestIdx = i
+                bestTouch = touchGain
+                bestLmDelta = lmDelta
+            } else if (score > runnerScore) {
+                runnerScore = score
+            }
+        }
+        if (bestIdx < 0 || bestTouch < minTouchGain) return null
+        if (bestScore - runnerScore < CORRECTION_LOG_GAP) return null
+        if (bestScore - typedScore < RARE_REAL_WORD_MIN_LOG_ADVANTAGE) return null
+        val winner = options[bestIdx].word
+        if (word.length == 2 && scorer.contextCount(winner) == 0L && bestLmDelta < RARE_TWO_LETTER_MIN_LM_DELTA) {
+            return null
+        }
+        return winner
+    }
+
+    /**
+     * Bounded touch-guided recovery for 3-4 letter unknown words with two adjacent-key slips
+     * (e.g. yiy -> you when both taps leaned onto neighbor borders).
+     */
+    private fun twoSlipTouchCorrection(
+        word: String,
+        language: Language,
+        context: List<String>,
+        dialect: Boolean,
+        model: Model,
+        scorer: Scorer,
+        evidence: CorrectionEvidence,
+    ): String? {
+        if (language.script != Script.LATIN || word.length !in 3..4) return null
+        if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return null
+        val lower = word.lowercase(Locale.ROOT)
+        if (lower in language.keepAsTyped || lower in language.contractions) return null
+        if (model.dictionary.frequency(lower) > 0L) return null
+
+        val neighborsByPos = Array(lower.length) { i -> evidence.nearNeighbors(i) }
+        val activePositions = neighborsByPos.indices.filter { neighborsByPos[it].isNotEmpty() }
+        if (activePositions.size < 2) return null
+
+        val found = LinkedHashMap<String, Double>()
+        val buf = lower.toCharArray()
+        for (a in 0 until activePositions.size) {
+            val i = activePositions[a]
+            val origI = buf[i]
+            for (b in a + 1 until activePositions.size) {
+                val j = activePositions[b]
+                val origJ = buf[j]
+                for (ci in neighborsByPos[i]) {
+                    buf[i] = ci
+                    for (cj in neighborsByPos[j]) {
+                        buf[j] = cj
+                        val entry = model.dictionary.exactEntry(String(buf)) ?: continue
+                        if (entry.score < TWO_SLIP_SHORT_MIN_FREQ) continue
+                        val gain = evidence.logWeight(lower, entry.word)
+                        if (gain >= TWO_SLIP_SHORT_MIN_TOUCH) {
+                            val score = ln(scorer.probability(entry.word, includeUserWords = false)) + gain
+                            val prev = found[entry.word]
+                            if (prev == null || score > prev) found[entry.word] = score
+                        }
+                    }
+                }
+                buf[j] = origJ
+            }
+            buf[i] = origI
+        }
+        if (found.isEmpty()) return null
+        val entries = found.entries.toList()
+        if (entries.size == 1) return entries[0].key
+        val lmBonus = neuralTieBreaker(entries.map { it.key }, model, context, dialect)
+        val scores = entries.mapIndexed { idx, e -> e.value + lmBonus[idx] }
+        val winner = confidentCorrection(scores, CORRECTION_LOG_GAP_DISTANT) ?: return null
+        return entries[winner].key
     }
 
     /**
@@ -770,6 +948,7 @@ class WordSuggestions(
         model: Model,
         first: Scorer,
         exactCandidates: List<WordDictionary.Candidate>? = null,
+        evidence: CorrectionEvidence? = null,
     ): Split? {
         val readings = model.dictionary.splitReadings(word)
         if (readings.isEmpty()) return null
@@ -842,10 +1021,12 @@ class WordSuggestions(
                 } else {
                     0.0
                 }
+            val spaceBonus = if (reading.stray) evidence?.spaceProximityWeight(word, reading.left.length) ?: 0.0 else 0.0
             val score =
                 ln(first.probability(l, includeUserWords = false, includeLearned = false)) +
                     ln(second.probability(r, includeUserWords = false, includeLearned = false)) +
-                    lmDelta -
+                    lmDelta +
+                    spaceBonus -
                     if (reading.stray) STRAY_COST else SPLIT_COST
             if (score > bestScore) {
                 bestScore = score
@@ -1136,6 +1317,28 @@ class WordSuggestions(
                 val weight = if (frequency > 0) c.score / frequency else 1.0
                 val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
                 consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
+            }
+        }
+
+        // 2a. Three-letter interior omissions (tht -> that, ths -> this, fom -> from) and touch-leaning
+        // rare real-word blockers (ti -> to, hou -> you, nus -> bus) for strip ranking.
+        if (language.script == Script.LATIN && typed.length == 3 && model.dictionary.frequency(typed) == 0L) {
+            for (c in model.dictionary.correctionOptions(typed)) {
+                if (c.word.length != 4) continue
+                val frequency = model.dictionary.frequency(c.word)
+                val weight = if (frequency > 0) c.score / frequency else 1.0
+                val touchBonus = evidence?.logWeight(typed, c.word) ?: 0.0
+                consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
+            }
+        }
+        if (language.script == Script.LATIN && evidence != null) {
+            for (c in model.dictionary.rareWordAdjacentOptions(typed)) {
+                val touchBonus = evidence.logWeight(typed, c.word)
+                if (touchBonus >= RARE_STRIP_MIN_TOUCH) {
+                    val frequency = model.dictionary.frequency(c.word)
+                    val weight = if (frequency > 0) c.score / frequency else 1.0
+                    consider(c.word, ln(scorer.probability(c.word)) + ln(weight) + touchBonus - FUZZY_COST)
+                }
             }
         }
 
@@ -1598,6 +1801,17 @@ class WordSuggestions(
         const val TWO_EDIT_CORRECTION_MIN_FREQ = 120_000L
         const val TWO_EDIT_MIN_WEIGHT = 0.12
         const val TOUCH_TIE_BREAK_MARGIN = 0.75
+        const val TOUCH_STRONG_TIE_BREAK_MARGIN = 1.35
+        const val TOUCH_STRONG_TIE_GAIN = 0.30
+        const val TOUCH_FLIP_MIN_GAIN = 0.35
+        const val RARE_REAL_WORD_MIN_TOUCH = 0.35
+        const val RARE_TWO_LETTER_MIN_TOUCH = 0.40
+        const val RARE_TWO_LETTER_MIN_LM_DELTA = 0.35
+        const val RARE_REAL_WORD_MIN_LOG_ADVANTAGE = 5.0
+        const val RARE_STRIP_MIN_TOUCH = 0.25
+        const val TWO_SLIP_SHORT_MIN_FREQ = 100_000.0
+        const val TWO_SLIP_SHORT_MIN_TOUCH = 0.70
+        const val TOUCH_OVERRIDE_COMPETING_MIN = 0.45
         const val PREDICT_COMMON_POOL = 64
         const val UNSEEN_PREDICT_PENALTY = 0.35
         const val NEURAL_CORRECTION_CAP = 0.8

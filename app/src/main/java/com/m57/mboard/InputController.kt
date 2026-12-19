@@ -90,7 +90,18 @@ class InputController(
 
     var lastCorrection: Correction? = null
         private set
+    private var pendingUndo: Correction? = null
+    private var pendingUndoRejection: String? = null
     private var lastSpace = 0L
+
+    private fun clearPendingUndo(keepRejection: Boolean = false) {
+        if (!keepRejection) {
+            pendingUndoRejection?.let { rejectedCorrections.remove(it) }
+        }
+        pendingUndoRejection = null
+        pendingUndo = null
+    }
+
     private var pickedSpaceTail: String? = null
     private var trackedToken = ""
     private var trackedContextWords = emptyList<String>()
@@ -100,6 +111,21 @@ class InputController(
         trackedToken = ""
         trackedContextWords = emptyList()
         trackedTouches.clear()
+    }
+
+    /** Drop the last tracked tap sample on single-character backspace while keeping earlier taps intact. */
+    fun popTouchEvidence() {
+        if (trackedToken.isEmpty() || trackedTouches.isEmpty()) {
+            forgetTouchEvidence()
+            return
+        }
+        val cut = trackedToken.offsetByCodePoints(trackedToken.length, -1)
+        trackedToken = trackedToken.substring(0, cut)
+        trackedTouches.removeAt(trackedTouches.lastIndex)
+        if (trackedToken.isEmpty()) {
+            trackedContextWords = emptyList()
+            trackedTouches.clear()
+        }
     }
 
     private fun matchesTrackedToken(context: StripPlanner.CaretContext): Boolean =
@@ -125,6 +151,7 @@ class InputController(
         forgetTouchEvidence()
         pickedSpaceTail = null
         lastCorrection = null
+        clearPendingUndo(keepRejection = false)
         composingWord = ""
         composingConfirmed = false
         if (clearFallback) composingBroken = false
@@ -166,9 +193,13 @@ class InputController(
         readContext: () -> StripPlanner.CaretContext = ::context,
     ) {
         if (trackedToken.isNotEmpty() &&
-            (newStart != newEnd || newStart - oldStart !in 0..trackedToken.length || !matchesTrackedToken(readContext()))
+            (newStart != newEnd || newStart - oldStart !in -1..trackedToken.length || !matchesTrackedToken(readContext()))
         ) {
             forgetTouchEvidence()
+        }
+        if (pendingUndo != null && (newStart != newEnd || kotlin.math.abs(newStart - oldStart) > 2)) {
+            val current = readContext()
+            if (current.suffix.isNotEmpty() || current.prefix != pendingUndo?.original) clearPendingUndo(keepRejection = false)
         }
         if (composingWord.isNotEmpty()) {
             val hasSpan = candidatesStart >= 0 && candidatesEnd > candidatesStart
@@ -217,7 +248,10 @@ class InputController(
         val tail = pickedSpaceTail
         if (!keepsPick) pickedSpaceTail = null
         if (key != Keys.SPACE) lastSpace = 0L
-        if (key != Keys.SHIFT && key !in SEPARATORS && key.singleOrNull()?.isLetter() != true) forgetTouchEvidence()
+        if (key != Keys.SHIFT && key != Keys.BACKSPACE && key !in SEPARATORS && key.singleOrNull()?.isLetter() != true) {
+            forgetTouchEvidence()
+        }
+        if (key != Keys.SHIFT && key !in SEPARATORS && key != Keys.ENTER) clearPendingUndo(keepRejection = false)
         return tail
     }
 
@@ -228,9 +262,9 @@ class InputController(
      * dropped the span never no-op or insert text.
      */
     fun backspaceComposing(): Boolean {
-        forgetTouchEvidence()
         if (composingWord.isEmpty()) return false
         if (!composingConfirmed || port.hasSelection() || port.textBefore(composingWord.length) != composingWord) {
+            forgetTouchEvidence()
             finishComposing()
             return false
         }
@@ -240,17 +274,21 @@ class InputController(
             composingWord = ""
             composingConfirmed = false
             if (!port.commit("")) {
+                forgetTouchEvidence()
                 composingBroken = true
                 port.finishComposing()
                 false
             } else {
+                popTouchEvidence()
                 true
             }
         } else if (port.setComposing(next)) {
             composingWord = next
             composingConfirmed = false
+            popTouchEvidence()
             true
         } else {
+            forgetTouchEvidence()
             composingWord = ""
             composingConfirmed = false
             composingBroken = true
@@ -259,12 +297,13 @@ class InputController(
         }
     }
 
-    /** Backspace straight after an auto-correction puts the typed word back and stops correcting it. */
+    /** Backspace straight after an auto-correction puts the typed word back and stops correcting it in this field. */
     fun undoCorrection(): Correction? {
         val last = lastCorrection ?: return null
         lastCorrection = null
         val tail = last.corrected + last.separator
         if (port.textBefore(tail.length) != tail || port.hasSelection()) return null
+        forgetTouchEvidence()
         finishComposing()
         var restored = false
         port.beginBatch()
@@ -286,9 +325,10 @@ class InputController(
             port.endBatch()
         }
         if (!restored) return null
-        rejectedCorrections += last.original
-        learn(last.original, null)
-        planner.rejectCorrection(last.original, last.corrected, host.language, host.learningAllowed())
+        if (rejectedCorrections.add(last.original)) {
+            pendingUndoRejection = last.original
+        }
+        pendingUndo = last
         return last
     }
 
@@ -305,6 +345,10 @@ class InputController(
     ): SeparatorOutcome {
         val before = if (allowAutoCorrect) context() else null
         val touches = if (before != null) touchSamples(before) else emptyList()
+        val undone = pendingUndo
+        val undoRej = pendingUndoRejection
+        pendingUndo = null
+        pendingUndoRejection = null
         forgetTouchEvidence()
         // A separator inside a word splits it; correcting the first half would mangle it.
         if (before != null && before.suffix.isEmpty()) {
@@ -316,16 +360,31 @@ class InputController(
                     null
                 }
             if (corrected != null && replaceBeforeCursor(typed, corrected + text)) {
+                undoRej?.let { rejectedCorrections.remove(it) }
                 val correction = Correction(typed, corrected, text)
                 lastCorrection = correction
                 if (key == Keys.SPACE) lastSpace = host.now()
-                learn(corrected, before.contextWords.lastOrNull())
+                learn(corrected, before.contextWords.lastOrNull(), explicit = true, sentenceStart = before.sentenceStart)
                 return SeparatorOutcome(correction = correction)
             }
             finishComposing()
-            // Splitting a word inside teaches nothing: the half before the caret is not a word the user typed.
-            learn(before.prefix, before.contextWords.lastOrNull())
+            if (undone != null && typed == undone.original) {
+                planner.rejectCorrection(undone.original, undone.corrected, host.language, host.learningAllowed())
+                val confirmed =
+                    !planner.isLikelyTypo(typed, host.language) ||
+                        planner.userRejectsConfirmed(undone.original, undone.corrected, host.language)
+                if (confirmed) {
+                    learn(typed, before.contextWords.lastOrNull(), explicit = true, sentenceStart = before.sentenceStart)
+                } else {
+                    undoRej?.let { rejectedCorrections.remove(it) }
+                }
+            } else {
+                undoRej?.let { rejectedCorrections.remove(it) }
+                // Splitting a word inside teaches nothing: the half before the caret is not a word the user typed.
+                learn(typed, before.contextWords.lastOrNull(), explicit = false, sentenceStart = before.sentenceStart)
+            }
         } else {
+            undoRej?.let { rejectedCorrections.remove(it) }
             finishComposing()
         }
         val period =
@@ -336,6 +395,58 @@ class InputController(
                 false
             }
         return SeparatorOutcome(doubleSpacePeriod = period)
+    }
+
+    /**
+     * Commit the word immediately before Enter (Send / Done / Newline). Applies auto-correction when
+     * [allowAutoCorrect] is true, optionally appending [separator] (e.g. "\n") in the same replacement.
+     */
+    fun commitBeforeEnter(
+        allowAutoCorrect: Boolean,
+        separator: String = "",
+    ): Correction? {
+        val before = if (allowAutoCorrect) context() else null
+        val touches = if (before != null) touchSamples(before) else emptyList()
+        val undone = pendingUndo
+        val undoRej = pendingUndoRejection
+        pendingUndo = null
+        pendingUndoRejection = null
+        forgetTouchEvidence()
+        if (before != null && before.suffix.isEmpty() && before.prefix.isNotEmpty()) {
+            val typed = before.prefix
+            val corrected =
+                if (host.autoCorrectActive) {
+                    planner.autoCorrection(typed, before.sentenceStart, before.contextWords, host.policy(), touches)
+                } else {
+                    null
+                }
+            if (corrected != null && replaceBeforeCursor(typed, corrected + separator)) {
+                undoRej?.let { rejectedCorrections.remove(it) }
+                val correction = Correction(typed, corrected, separator)
+                lastCorrection = correction
+                learn(corrected, before.contextWords.lastOrNull(), explicit = true, sentenceStart = before.sentenceStart)
+                return correction
+            }
+            finishComposing()
+            if (undone != null && typed == undone.original) {
+                planner.rejectCorrection(undone.original, undone.corrected, host.language, host.learningAllowed())
+                val confirmed =
+                    !planner.isLikelyTypo(typed, host.language) ||
+                        planner.userRejectsConfirmed(undone.original, undone.corrected, host.language)
+                if (confirmed) {
+                    learn(typed, before.contextWords.lastOrNull(), explicit = true, sentenceStart = before.sentenceStart)
+                } else {
+                    undoRej?.let { rejectedCorrections.remove(it) }
+                }
+            } else {
+                undoRej?.let { rejectedCorrections.remove(it) }
+                learn(typed, before.contextWords.lastOrNull(), explicit = false, sentenceStart = before.sentenceStart)
+            }
+        } else {
+            undoRej?.let { rejectedCorrections.remove(it) }
+            finishComposing()
+        }
+        return null
     }
 
     /** Space key; returns true when it turned a double space into a period. */
@@ -524,6 +635,10 @@ class InputController(
         word: String,
         context: StripPlanner.CaretContext,
     ): Boolean {
+        val undone = pendingUndo
+        val undoRej = pendingUndoRejection
+        pendingUndo = null
+        pendingUndoRejection = null
         forgetTouchEvidence()
         val value = word.trimEnd() + if (context.suffix.isNotEmpty() && context.textAfterWord) "" else " "
         val done =
@@ -535,16 +650,30 @@ class InputController(
             }
         if (done) {
             pickedSpaceTail = value.takeIf { it.endsWith(' ') }?.takeLast(33)
+            val keptUndone = undone != null && word.trim() == undone.original
+            if (!keptUndone) undoRej?.let { rejectedCorrections.remove(it) }
             if (host.language.script == Script.LATIN && Arabizi.isReading(word)) {
                 // An Arabic reading picked on the English layout is not learned into the English stores.
                 predictionTrail.reset()
             } else if (' ' !in word.trim()) {
-                planner.acceptCorrection(context.word, word.trim(), host.language, host.learningAllowed())
-                predictionTrail.record(context.contextWords, word.trim())
-                learn(word.trim(), context.contextWords.lastOrNull())
+                val trimmed = word.trim()
+                if (keptUndone) {
+                    planner.rejectCorrection(
+                        undone!!.original,
+                        undone.corrected,
+                        host.language,
+                        host.learningAllowed(),
+                        confirmed = true,
+                    )
+                }
+                planner.acceptCorrection(context.word, trimmed, host.language, host.learningAllowed())
+                predictionTrail.record(context.contextWords, trimmed)
+                learn(trimmed, context.contextWords.lastOrNull(), explicit = true, sentenceStart = context.sentenceStart)
             } else {
                 predictionTrail.reset()
             }
+        } else {
+            undoRej?.let { rejectedCorrections.remove(it) }
         }
         lastSpace = 0L
         return done
@@ -553,7 +682,9 @@ class InputController(
     private fun learn(
         word: String,
         previous: String?,
-    ) = planner.learn(word, previous, host.language, host.learningAllowed())
+        explicit: Boolean = false,
+        sentenceStart: Boolean = false,
+    ) = planner.learn(word, previous, host.language, host.learningAllowed(), explicit = explicit, sentenceStart = sentenceStart)
 
     companion object {
         private val TOUCHABLE_CARET = setOf(StripPlanner.CaretStatus.NO_MATCH, StripPlanner.CaretStatus.IDLE_HINT)

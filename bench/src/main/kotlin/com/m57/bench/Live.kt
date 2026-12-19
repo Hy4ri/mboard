@@ -203,13 +203,19 @@ internal class Editor(
         refresh()
     }
 
-    fun enter() {
-        input.finishComposing()
-        input.reset()
-        input.forgetSpace()
+    fun enter(): String? {
+        input.beginKey(Keys.ENTER, keepsPick = false)
         strip.predictionTrail.reset()
+        val correction = input.commitBeforeEnter(allowAutoCorrect = strip.autoCorrect, separator = "\n")
+        if (correction != null) {
+            corrections++
+            refresh()
+            return "auto-corrected ${correction.original} → ${correction.corrected}"
+        }
+        input.forgetSpace()
         field.commit("\n")
         refresh()
+        return null
     }
 
     /** Backspace straight after an auto-correction puts the typed word back and stops correcting it. */
@@ -223,7 +229,11 @@ internal class Editor(
         }
         if (!input.backspaceComposing()) {
             val before = field.textBefore(2)
-            if (before.isNotEmpty()) field.deleteSurrounding(before.length - before.offsetByCodePoints(before.length, -1), 0)
+            if (before.isNotEmpty() && field.deleteSurrounding(before.length - before.offsetByCodePoints(before.length, -1), 0)) {
+                input.popTouchEvidence()
+            } else {
+                input.forgetTouchEvidence()
+            }
         }
         refresh()
         return null

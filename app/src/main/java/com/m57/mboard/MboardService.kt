@@ -271,6 +271,7 @@ class MboardService : InputMethodService() {
 
     private fun markEditorMutated(trackStale: Boolean = true) {
         editToken++
+        keyboard?.setNextLetterWeights(emptyMap())
         val prior = lastReadEditorText
         if (trackStale && prior?.before != null) {
             staleEditorText = prior
@@ -298,6 +299,7 @@ class MboardService : InputMethodService() {
         suggestionHandler.removeCallbacks(refreshSuggestions)
         suggestionHandler.removeCallbacks(refreshAfterDeleteRepeat)
         keyboard?.cancelTouch()
+        keyboard?.setNextLetterWeights(emptyMap())
         suggestionHandler.removeCallbacks(refreshAfterCursorScrub)
         query = ""
     }
@@ -832,6 +834,26 @@ class MboardService : InputMethodService() {
         val store = userWords
         if (!destroyed && !historyPaused) planExecutor.execute { store.preload(requestedLanguage) }
         words.load(requestedLanguage) {
+            if (!destroyed && requestedLanguage.script == Script.LATIN && !historyPaused) {
+                planExecutor.execute {
+                    if (!destroyed) {
+                        val pruned =
+                            store.pruneLikelyTyposOnce(requestedLanguage) { token ->
+                                words.isLikelyTypo(token, requestedLanguage)
+                            }
+                        if (pruned > 0) {
+                            suggestionHandler.post {
+                                if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
+                                    mode == Mode.KEYS && isInputViewShown
+                                ) {
+                                    invalidateStripPlan()
+                                    updateAuxiliary()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (!destroyed && generation == editorGeneration && requestedLanguage == language &&
                 mode == Mode.KEYS && isInputViewShown
             ) {
@@ -992,6 +1014,7 @@ class MboardService : InputMethodService() {
         if (fastPath || (addresses != null && addresses.matches.isNotEmpty())) {
             planRequestId++
             lastPlannedSnapshot = null
+            keyboard?.setNextLetterWeights(emptyMap())
             val plan =
                 stripPlanner.plan(
                     policy = policy,
@@ -1072,6 +1095,14 @@ class MboardService : InputMethodService() {
                     readPhrases = { phrasesList },
                     emojiForWord = emojiFn,
                 )
+            val letterWeights =
+                if (!isPassword && snapshotPolicy.suggestionsEnabled &&
+                    context.suffix.isEmpty() && context.prefix.isNotEmpty() && context.prefix.all(Char::isLetter)
+                ) {
+                    words.nextLetterWeights(context.prefix, snapshotPolicy.language, snapshotPolicy.dialect)
+                } else {
+                    emptyMap()
+                }
             if (destroyed || requestId != planRequestId) return@execute
             val status = statusText(plan.status)
             val renderedStatus =
@@ -1087,6 +1118,7 @@ class MboardService : InputMethodService() {
                 }
             suggestionHandler.post {
                 if (destroyed || requestId != planRequestId || token != editToken || mode != Mode.KEYS) return@post
+                keyboard?.setNextLetterWeights(letterWeights)
                 strip.render(
                     plan.suggestions,
                     plan.word,
@@ -1791,6 +1823,7 @@ class MboardService : InputMethodService() {
             pressDeleteSnapshot = null
             if (mode == Mode.KEYS) markEditorMutated(trackStale = false)
             input.forgetCorrection()
+            input.forgetTouchEvidence()
             input.forgetPickedSpace()
             input.forgetSpace()
             lastShift = 0L
@@ -1904,6 +1937,7 @@ class MboardService : InputMethodService() {
                             }
                         if (hasSelection) {
                             markEditorMutated()
+                            input.forgetTouchEvidence()
                             input.finishComposing()
                             ic.commitText("", 1)
                         } else {
@@ -1924,6 +1958,11 @@ class MboardService : InputMethodService() {
                             markEditorMutated(trackStale = !before.isNullOrEmpty())
                             val deletedComposing = input.backspaceComposing()
                             val deleted = deletedComposing || sendKey(ic, KeyEvent.KEYCODE_DEL)
+                            if (deleted && !deletedComposing) {
+                                input.popTouchEvidence()
+                            } else if (!deleted) {
+                                input.forgetTouchEvidence()
+                            }
                             if (deleted && !before.isNullOrEmpty()) {
                                 pressDeleteSnapshot = PressDeleteSnapshot(before, caret, deletedComposing)
                             }
@@ -1933,16 +1972,26 @@ class MboardService : InputMethodService() {
 
                 Keys.ENTER -> {
                     markEditorMutated(trackStale = false)
-                    input.finishComposing()
                     val info = currentInputEditorInfo
                     val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
                     val noAction = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
-                    if (!noAction && !info?.actionLabel.isNullOrBlank()) {
-                        if (!ic.performEditorAction(info.actionId)) message(R.string.msg_app_ignored_action)
-                    } else if (!noAction && action > EditorInfo.IME_ACTION_NONE) {
-                        if (!ic.performEditorAction(action)) message(R.string.msg_app_ignored_action)
+                    val hasCustomAction = !noAction && !info?.actionLabel.isNullOrBlank()
+                    val hasStandardAction = !noAction && !hasCustomAction && action > EditorInfo.IME_ACTION_NONE
+                    val insertsNewline = !hasCustomAction && !hasStandardAction
+                    val allowEnterAutoCorrect =
+                        !fieldPolicy.password && !fieldPolicy.numeric && fieldPolicy.reason == SuggestionPolicy.Reason.AVAILABLE &&
+                            (insertsNewline || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_DONE)
+                    if (insertsNewline) {
+                        if (input.commitBeforeEnter(allowEnterAutoCorrect, separator = "\n") == null) {
+                            ic.commitText("\n", 1)
+                        }
                     } else {
-                        ic.commitText("\n", 1)
+                        input.commitBeforeEnter(allowEnterAutoCorrect, separator = "")
+                        if (hasCustomAction) {
+                            if (!ic.performEditorAction(info!!.actionId)) message(R.string.msg_app_ignored_action)
+                        } else {
+                            if (!ic.performEditorAction(action)) message(R.string.msg_app_ignored_action)
+                        }
                     }
                 }
 
@@ -2140,6 +2189,7 @@ class MboardService : InputMethodService() {
         input.forgetSpace()
         input.reset()
         editToken++
+        keyboard?.setNextLetterWeights(emptyMap())
         clearStaleEditorText()
         predictionTrail.reset()
         repeat(kotlin.math.abs(steps).coerceAtMost(MAX_CURSOR_STEPS_PER_EVENT)) {

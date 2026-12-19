@@ -83,15 +83,23 @@ class KeyboardView(
 
     var onTouchKey: ((String, TouchSample) -> Unit)? = null
     private var touchGeometry = TouchSample.Geometry(emptyMap())
+    private var nextLetterWeights: Map<Char, Float> = emptyMap()
     private val cells = mutableListOf<Cell>()
     private var geometryLayout: Layout? = null
     private var geometryWidth = -1
     private var geometryHeight = -1
+
+    /** Subtle border-only next-letter weights for active letter layouts; empty in password/non-letter modes. */
+    fun setNextLetterWeights(weights: Map<Char, Float>) {
+        nextLetterWeights = weights
+    }
+
     var layout = Languages.ALL.first().layout
         set(value) {
             if (field == value) return
             cancelTouch()
             field = value
+            nextLetterWeights = emptyMap()
             geometryLayout = null
             if (touchReady) access.resetLayout()
             requestLayout()
@@ -126,6 +134,7 @@ class KeyboardView(
             if (field == value) return
             cancelTouch()
             field = value
+            nextLetterWeights = emptyMap()
             geometryLayout = null
             if (touchReady) access.resetLayout()
             invalidate()
@@ -199,6 +208,7 @@ class KeyboardView(
     private var pointer = MotionEvent.INVALID_POINTER_ID
     private var origin: Cell? = null
     private var current: Cell? = null
+    private var movedToOtherKey = false
     private var downX = 0f
     private var downY = 0f
     private var lastX = 0f
@@ -394,13 +404,25 @@ class KeyboardView(
             TouchSample.Geometry(
                 cells
                     .mapNotNull { cell ->
-                        val key = cell.key.singleOrNull()?.lowercaseChar()
-                        if (cell.kind != KeyKind.CHAR || key == null || !key.isLetter()) {
-                            null
-                        } else {
-                            key to
-                                TouchSample.Bounds(cell.rect.centerX(), cell.rect.centerY(), cell.rect.width(), cell.rect.height())
-                        }
+                        val key =
+                            when {
+                                cell.key == Keys.SPACE -> {
+                                    ' '
+                                }
+
+                                cell.kind == KeyKind.CHAR -> {
+                                    cell.key
+                                        .singleOrNull()
+                                        ?.lowercaseChar()
+                                        ?.takeIf(Char::isLetter)
+                                }
+
+                                else -> {
+                                    null
+                                }
+                            } ?: return@mapNotNull null
+                        key to
+                            TouchSample.Bounds(cell.rect.centerX(), cell.rect.centerY(), cell.rect.width(), cell.rect.height())
                     }.toMap(),
             )
         geometryWidth = width
@@ -648,16 +670,108 @@ class KeyboardView(
     private fun keyAt(
         x: Float,
         y: Float,
+        applyGravity: Boolean = false,
     ): Cell? {
         geometry()
         if (x < 0 || x >= width || y < 0 || y >= drawnKeysHeight) return null
         val row = (y / activeRowHeight).toInt().coerceAtMost(rows.lastIndex)
         // Gaps are part of the closest key's target, but only within the same row.
         val candidates = cells.filter { it.row == row }
-        candidates.firstOrNull { x >= it.rect.left && x <= it.rect.right }?.let { return it }
-        val nearest = candidates.minByOrNull { minOf(abs(it.rect.left - x), abs(it.rect.right - x)) } ?: return null
-        if (splitActive && minOf(abs(nearest.rect.left - x), abs(nearest.rect.right - x)) > gap) return null
-        return nearest
+        val geometric =
+            candidates.firstOrNull { x >= it.rect.left && x <= it.rect.right }
+                ?: candidates.minByOrNull { minOf(abs(it.rect.left - x), abs(it.rect.right - x)) }?.takeUnless {
+                    splitActive && minOf(abs(it.rect.left - x), abs(it.rect.right - x)) > gap
+                }
+                ?: return null
+        return if (applyGravity) applyKeyGravity(geometric, x, y) else geometric
+    }
+
+    /**
+     * Border-only dynamic hitbox assist on initial touch-down: never overrides the center 60% of a key,
+     * never changes visual layout, and only pulls a border tap toward an adjacent letter with an
+     * overwhelmingly higher next-letter probability for the active prefix.
+     */
+    private fun applyKeyGravity(
+        hit: Cell,
+        x: Float,
+        y: Float,
+    ): Cell {
+        val weights = nextLetterWeights
+        if (weights.isEmpty() || layout != language.layout || hit.kind != KeyKind.CHAR) return hit
+        val hitChar =
+            hit.key
+                .singleOrNull()
+                ?.lowercaseChar()
+                ?.takeIf(Char::isLetter) ?: return hit
+        val coreInsetX = hit.rect.width() * KEY_GRAVITY_CORE_INSET_X
+        val coreInsetY = hit.rect.height() * KEY_GRAVITY_CORE_INSET_Y
+        if (x >= hit.rect.left + coreInsetX && x <= hit.rect.right - coreInsetX &&
+            y >= hit.rect.top + coreInsetY && y <= hit.rect.bottom - coreInsetY
+        ) {
+            return hit
+        }
+        val hitProb = weights[hitChar] ?: 0f
+        val maxShiftX = minOf(hit.rect.width() * KEY_GRAVITY_MAX_SHIFT_X, KEY_GRAVITY_MAX_SHIFT_X_DP * density)
+        val maxShiftY = minOf(hit.rect.height() * KEY_GRAVITY_MAX_SHIFT_Y, KEY_GRAVITY_MAX_SHIFT_Y_DP * density)
+        if (maxShiftX <= 0f || maxShiftY <= 0f) return hit
+
+        var bestCell: Cell? = null
+        var bestScore = 0f
+        for (cell in cells) {
+            if (cell == hit || cell.kind != KeyKind.CHAR || abs(cell.row - hit.row) > 1) continue
+            val ch =
+                cell.key
+                    .singleOrNull()
+                    ?.lowercaseChar()
+                    ?.takeIf(Char::isLetter) ?: continue
+            val prob = weights[ch] ?: 0f
+            if (prob < KEY_GRAVITY_MIN_PROB) continue
+            if (hitProb >= KEY_GRAVITY_LOW_HIT_PROB && prob < hitProb * KEY_GRAVITY_MIN_RATIO) continue
+            val dx =
+                when {
+                    x < cell.rect.left -> cell.rect.left - x
+                    x > cell.rect.right -> x - cell.rect.right
+                    else -> 0f
+                }
+            val dy =
+                when {
+                    y < cell.rect.top -> cell.rect.top - y
+                    y > cell.rect.bottom -> y - cell.rect.bottom
+                    else -> 0f
+                }
+            if (dx > maxShiftX || dy > maxShiftY) continue
+            val nx = dx / maxShiftX
+            val ny = dy / maxShiftY
+            if (nx * nx + ny * ny > 1f) continue
+            val score = prob / (1f + nx + ny)
+            if (score > bestScore) {
+                bestScore = score
+                bestCell = cell
+            }
+        }
+        return bestCell ?: hit
+    }
+
+    /** Keep the pressed key sticky across tiny lift-off micro-drift while still allowing deliberate slides. */
+    private fun withinKeyHysteresis(
+        active: Cell,
+        x: Float,
+        y: Float,
+    ): Boolean {
+        val marginX = minOf(active.rect.width() * KEY_HYSTERESIS_FRACTION, KEY_HYSTERESIS_MAX_DP * density)
+        val marginY = minOf(active.rect.height() * KEY_HYSTERESIS_FRACTION, KEY_HYSTERESIS_MAX_DP * density)
+        if (x >= active.rect.left - marginX && x <= active.rect.right + marginX &&
+            y >= active.rect.top - marginY && y <= active.rect.bottom + marginY
+        ) {
+            return true
+        }
+        if (active == origin && !movedToOtherKey) {
+            val dx = x - downX
+            val dy = y - downY
+            val dragLimit = minOf(active.rect.width() * KEY_ORIGIN_DRAG_FRACTION, touchSlop * 0.85f)
+            if (dx * dx + dy * dy <= dragLimit * dragLimit) return true
+        }
+        return false
     }
 
     private fun showAlternates(base: Cell) {
@@ -697,6 +811,7 @@ class KeyboardView(
         pointer = MotionEvent.INVALID_POINTER_ID
         origin = null
         current = null
+        movedToOtherKey = false
         popup = null
         alts = emptyList()
         altRects = emptyList()
@@ -893,7 +1008,24 @@ class KeyboardView(
                     }
 
                     else -> {
-                        updatePressed(keyAt(x, y))
+                        val active = current
+                        val target = keyAt(x, y)
+                        if (active != null && target != active) {
+                            val keepCurrent =
+                                if (target == null) {
+                                    x >= -touchSlop && x <= width + touchSlop &&
+                                        y >= -touchSlop && y <= drawnKeysHeight + touchSlop
+                                } else {
+                                    withinKeyHysteresis(active, x, y)
+                                }
+                            if (!keepCurrent) {
+                                movedToOtherKey = true
+                                updatePressed(target)
+                            }
+                        } else if (active == null && target != null) {
+                            movedToOtherKey = true
+                            updatePressed(target)
+                        }
                     }
                 }
             }
@@ -985,7 +1117,8 @@ class KeyboardView(
         downY = y
         lastX = x
         lastY = y
-        origin = keyAt(x, y)
+        movedToOtherKey = false
+        origin = keyAt(x, y, applyGravity = true)
         current = origin
         setPopup(origin?.takeIf { it.kind == KeyKind.CHAR })
         val key = origin?.key
@@ -1018,6 +1151,9 @@ class KeyboardView(
         }
         val base = origin
         val picked = current
+        val landedDownX = downX
+        val landedDownY = downY
+        val stayedOnOrigin = picked != null && picked == base && !movedToOtherKey
         val alternate = alts.getOrNull(altSelected)
         val wasScrubbing = isCursorScrubbing
         val releasedCell = keyAt(x, y)
@@ -1032,17 +1168,20 @@ class KeyboardView(
                 Unit
             }
 
-            base?.key == Keys.SPACE && releasedCell?.key == Keys.SPACE -> {
+            base?.key == Keys.SPACE && (releasedCell?.key == Keys.SPACE || withinKeyHysteresis(base, x, y)) -> {
                 onKey(Keys.SPACE)
             }
 
             releasedCell != null && picked != null && picked.key != Keys.SPACE -> {
                 val letter = picked.key.singleOrNull()?.lowercaseChar()
                 val callback = onTouchKey
-                if (releasedCell.key == picked.key && picked.kind == KeyKind.CHAR && letter != null && letter.isLetter() &&
-                    x.isFinite() && y.isFinite() && callback != null
+                val sampleX = if (stayedOnOrigin) landedDownX * LANDING_WEIGHT + x * (1f - LANDING_WEIGHT) else x
+                val sampleY = if (stayedOnOrigin) landedDownY * LANDING_WEIGHT + y * (1f - LANDING_WEIGHT) else y
+                if (picked.kind == KeyKind.CHAR && letter != null && letter.isLetter() &&
+                    (releasedCell.key == picked.key || stayedOnOrigin) &&
+                    sampleX.isFinite() && sampleY.isFinite() && callback != null
                 ) {
-                    callback(picked.key, TouchSample(letter, x, y, touchGeometry))
+                    callback(picked.key, TouchSample(letter, sampleX, sampleY, touchGeometry))
                 } else {
                     onKey(picked.key)
                 }
@@ -1067,5 +1206,18 @@ class KeyboardView(
         const val DELETE_WORD_RAMP_MS = 1_600L
         const val DELETE_SWIPE_START_DP = 20
         const val DELETE_SWIPE_STEP_DP = 28
+        const val KEY_HYSTERESIS_FRACTION = 0.22f
+        const val KEY_HYSTERESIS_MAX_DP = 10f
+        const val KEY_ORIGIN_DRAG_FRACTION = 0.35f
+        const val LANDING_WEIGHT = 0.75f
+        const val KEY_GRAVITY_CORE_INSET_X = 0.20f
+        const val KEY_GRAVITY_CORE_INSET_Y = 0.16f
+        const val KEY_GRAVITY_MAX_SHIFT_X = 0.20f
+        const val KEY_GRAVITY_MAX_SHIFT_X_DP = 9f
+        const val KEY_GRAVITY_MAX_SHIFT_Y = 0.14f
+        const val KEY_GRAVITY_MAX_SHIFT_Y_DP = 6f
+        const val KEY_GRAVITY_MIN_PROB = 0.15f
+        const val KEY_GRAVITY_LOW_HIT_PROB = 0.02f
+        const val KEY_GRAVITY_MIN_RATIO = 4.0f
     }
 }

@@ -142,6 +142,7 @@ class UserWords
             val typed: String,
             val corrected: String,
             var used: Long,
+            var count: Int = 1,
         )
 
         private val lock = Any()
@@ -255,9 +256,10 @@ class UserWords
                     val typed = entry.optString(0)
                     val corrected = entry.optString(1)
                     val used = entry.optLong(2)
+                    val count = if (entry.length() > 3) entry.optInt(3, 1).coerceIn(1, 100) else 1
                     clock = maxOf(clock, used)
                     if (validRejectionString(typed) && validRejectionString(corrected) && key(typed) != key(corrected)) {
-                        map[k] = Rejection(typed, corrected, used)
+                        map[k] = Rejection(typed, corrected, used, count)
                     }
                 }
             } catch (_: JSONException) {
@@ -358,6 +360,7 @@ class UserWords
             typed: String,
             corrected: String,
             language: Language,
+            weight: Int = 1,
         ) {
             synchronized(lock) {
                 if (!validRejectionString(typed) || !validRejectionString(corrected)) return
@@ -367,8 +370,13 @@ class UserWords
 
                 val k = rejectionKey(typed, corrected)
                 val map = rejections(language)
-                val entry = map.getOrPut(k) { Rejection(typed, corrected, 0) }
-                entry.used = ++clock
+                val existing = map[k]
+                if (existing != null) {
+                    existing.count = (existing.count + weight.coerceAtLeast(1)).coerceAtMost(100)
+                    existing.used = ++clock
+                } else {
+                    map[k] = Rejection(typed, corrected, ++clock, weight.coerceIn(1, 100))
+                }
                 while (map.size > REJECTION_LIMIT) {
                     var oldestKey: String? = null
                     var oldestUsed = Long.MAX_VALUE
@@ -389,14 +397,80 @@ class UserWords
             typed: String,
             corrected: String,
             language: Language,
+            minCount: Int = 1,
         ): Boolean =
             synchronized(lock) {
                 if (!validRejectionString(typed) || !validRejectionString(corrected)) return false
                 val kTyped = key(typed)
                 val kCorrected = key(corrected)
                 if (kTyped == kCorrected) return false
-                rejections(language).containsKey(rejectionKey(typed, corrected))
+                (rejections(language)[rejectionKey(typed, corrected)]?.count ?: 0) >= minCount
             }
+
+        /**
+         * One-time migration per language: removes lowercase OOV typo words (and matching pairs/rejections)
+         * poisoned before passive-learning and undo guards were introduced. Capitalized names are left untouched.
+         */
+        fun pruneLikelyTyposOnce(
+            language: Language,
+            isLikelyTypo: (String) -> Boolean,
+        ): Int =
+            synchronized(lock) {
+                val marker = "$TYPO_PRUNE_MARKER_PREFIX${language.code}"
+                val doneVersion =
+                    try {
+                        JSONObject(prefs.getString(marker, "{}") ?: "{}").optInt("v", 0)
+                    } catch (_: JSONException) {
+                        0
+                    }
+                if (doneVersion >= TYPO_PRUNE_VERSION) return 0
+                val removed = pruneLikelyTyposLocked(language, isLikelyTypo)
+                val edit = prefs.edit().putString(marker, JSONObject().put("v", TYPO_PRUNE_VERSION).toString())
+                if (dirtyWords.remove(language)) {
+                    loaded[language]?.let { edit.putString(pref(language), jsonWords(it)) }
+                }
+                if (dirtyPairs.remove(language)) {
+                    loadedPairs[language]?.let { edit.putString(pairPref(language), jsonPairs(it)) }
+                }
+                if (dirtyRejections.remove(language)) {
+                    loadedRejections[language]?.let { edit.putString(rejectionPref(language), jsonRejections(it)) }
+                }
+                edit.apply()
+                removed
+            }
+
+        private fun pruneLikelyTyposLocked(
+            language: Language,
+            isLikelyTypo: (String) -> Boolean,
+        ): Int {
+            var removed = 0
+            val wordMap = words(language)
+            val pairTable = pairs(language)
+            val badWordKeys = ArrayList<String>()
+            for ((k, w) in wordMap) {
+                if (w.display.isNotEmpty() && !w.display.first().isUpperCase() && isLikelyTypo(w.display)) {
+                    badWordKeys.add(k)
+                }
+            }
+            for (k in badWordKeys) {
+                if (wordMap.remove(k) != null) {
+                    removed++
+                    dirtyWords.add(language)
+                    if (pairTable.removeWord(k)) dirtyPairs.add(language)
+                    if (removeRejectionsTypedAs(k, language)) dirtyRejections.add(language)
+                }
+            }
+            val rejIter = rejections(language).entries.iterator()
+            while (rejIter.hasNext()) {
+                val rej = rejIter.next().value
+                if (rej.typed.isNotEmpty() && !rej.typed.first().isUpperCase() && isLikelyTypo(rej.typed)) {
+                    rejIter.remove()
+                    removed++
+                    dirtyRejections.add(language)
+                }
+            }
+            return removed
+        }
 
         fun acceptCorrection(
             typed: String,
@@ -615,7 +689,8 @@ class UserWords
                     JSONArray()
                         .put(r.typed)
                         .put(r.corrected)
-                        .put(r.used),
+                        .put(r.used)
+                        .put(r.count),
                 )
             }
             return json.toString()
@@ -649,6 +724,8 @@ class UserWords
             private const val TRUSTED = 2
             private const val TOP_LIMIT = 6
             private const val DECAY_PERIOD_MILLIS = 14L * 24 * 60 * 60 * 1000
+            private const val TYPO_PRUNE_MARKER_PREFIX = "typo_prune_v1_"
+            private const val TYPO_PRUNE_VERSION = 1
 
             private fun mergeWord(
                 target: Word,

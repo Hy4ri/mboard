@@ -2,6 +2,7 @@ package com.m57.bench
 
 import android.content.Context
 import com.m57.mboard.KeyKind
+import com.m57.mboard.Keys
 import com.m57.mboard.Language
 import com.m57.mboard.Languages
 import com.m57.mboard.TouchSample
@@ -476,7 +477,9 @@ private fun buildSyntheticGeometry(language: Language): Pair<TouchSample.Geometr
         val cy = (rowIdx + 0.5f) * keyH
         for (spec in row) {
             val w = spec.weight * unitW
-            if (spec.kind == KeyKind.CHAR && spec.code.length == 1) {
+            if (spec.code == Keys.SPACE) {
+                map[' '] = TouchSample.Bounds(x + w / 2f, cy, w, keyH)
+            } else if (spec.kind == KeyKind.CHAR && spec.code.length == 1) {
                 map[spec.code[0].lowercaseChar()] = TouchSample.Bounds(x + w / 2f, cy, w, keyH)
             }
             x += w

@@ -47,6 +47,9 @@ class WordDictionary private constructor(
     /** Sum of all listed frequencies, the denominator of a word's share. */
     val totalFrequency: Long = entries.sumOf { it.frequency }.coerceAtLeast(1L)
 
+    /** Highest single-entry frequency in this dictionary, used to prune impossible prefix overrides early. */
+    private val maxEntryFrequency: Long = entries.maxOfOrNull { it.frequency } ?: 0L
+
     fun frequency(word: String): Long {
         val normalized = normalize(word, language) ?: return 0L
         return exact[normalized]?.frequency ?: 0L
@@ -436,7 +439,11 @@ class WordDictionary private constructor(
         if (useAsciiMask) {
             for (i in 0 until typed.length) {
                 val c = typed[i]
-                if (c in 'a'..'z') typedMask = typedMask or (1 shl (c - 'a')) else if (c == 'ñ') typedMask = typedMask or (1 shl 26)
+                if (c in 'a'..'z') {
+                    typedMask = typedMask or (1 shl (c - 'a'))
+                } else if (c == 'ñ') {
+                    typedMask = typedMask or (1 shl 26)
+                }
             }
         }
         for (bucketIdx in buckets.indices) {
@@ -462,7 +469,11 @@ class WordDictionary private constructor(
                     var wordMask = 0
                     for (k in 0 until m) {
                         val c = entry.normalized[k]
-                        if (c in 'a'..'z') wordMask = wordMask or (1 shl (c - 'a')) else if (c == 'ñ') wordMask = wordMask or (1 shl 26)
+                        if (c in 'a'..'z') {
+                            wordMask = wordMask or (1 shl (c - 'a'))
+                        } else if (c == 'ñ') {
+                            wordMask = wordMask or (1 shl 26)
+                        }
                     }
                     if (Integer.bitCount(typedMask and wordMask.inv()) > maxDist) continue
                 }
@@ -612,7 +623,23 @@ class WordDictionary private constructor(
         for (i in 1 until n) {
             prefix.toCharArray(buf, 0, 0, i)
             if (i + 1 < n) prefix.toCharArray(buf, i, i + 1, n)
-            out += String(buf, 0, n - 1) to 0.7
+            // Weight deletions by keyboard proximity in Latin so non-adjacent slips (wjere -> where,
+            // theu -> they, takez -> takes, needz -> needs) are not outvoted by deleting the misclicked key,
+            // while preserving interior extra-letter spelling slips in longer words (voutcher, comphrehensive).
+            val weight =
+                if (language.script == Script.LATIN) {
+                    val stray =
+                        (prefix[i - 1] == prefix[i] || language.adjacent(prefix[i - 1], prefix[i])) ||
+                            (i + 1 < n && (prefix[i + 1] == prefix[i] || language.adjacent(prefix[i + 1], prefix[i])))
+                    when {
+                        stray -> 0.7
+                        i < n - 1 && n >= 6 -> 0.65
+                        else -> continue
+                    }
+                } else {
+                    0.7
+                }
+            out += String(buf, 0, n - 1) to weight
         }
         for (i in 1..n) {
             prefix.toCharArray(buf, 0, 0, i)
@@ -642,21 +669,276 @@ class WordDictionary private constructor(
         return computed
     }
 
+    /** Equal-length Latin edit variants (transpositions + adjacent/paired substitutions) for prefix-override checks. */
+    private fun equalLengthVariants(prefix: String): List<Pair<String, Double>> {
+        val n = prefix.length
+        val out = ArrayList<Pair<String, Double>>(n * 5)
+        val buf = CharArray(n)
+        prefix.toCharArray(buf, 0, 0, n)
+
+        for (i in 0 until n - 1) {
+            val a = buf[i]
+            val b = buf[i + 1]
+            if (a != b) {
+                buf[i] = b
+                buf[i + 1] = a
+                out += String(buf, 0, n) to 0.95
+                buf[i] = a
+                buf[i + 1] = b
+            }
+        }
+        for (i in 0 until n) {
+            val orig = buf[i]
+            val paired = language.letterPairs[orig]
+            for (c in language.alphabet) {
+                if (c != orig && (language.adjacent(orig, c) || c == paired)) {
+                    buf[i] = c
+                    val weight = if (c == paired && !language.adjacent(orig, c)) 0.85 else language.typoWeight(orig, c)
+                    out += String(buf, 0, n) to weight
+                }
+            }
+            buf[i] = orig
+        }
+        return out
+    }
+
     private fun computeCorrectionOptions(word: String): List<Candidate> {
         val normalized = normalize(word, language) ?: return emptyList()
         if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return emptyList()
         if (normalized in language.keepAsTyped || normalized in language.contractions || exact.containsKey(normalized)) return emptyList()
-        if (knownPlural(normalized) || unfinishedPrefix(normalized)) return emptyList()
+        val pluralStemFreq = knownPluralStemFreq(normalized)
+        val pluralOverrideMinFreq =
+            if (pluralStemFreq != null) maxOf(PLURAL_OVERRIDE_MIN_FREQ, pluralStemFreq * PLURAL_OVERRIDE_RATIO) else 0L
+        val prefixCompletions =
+            if (normalized.length >= 4) {
+                complete(normalized, limit = 8, dialect = false, includeAliases = false).filter {
+                    it.word.length > normalized.length && (it.score >= 300.0 || it.word in language.supplementalWords)
+                }
+            } else {
+                emptyList()
+            }
+        if (prefixCompletions.any { it.word in language.supplementalWords }) return emptyList()
+        val prefixMass = if (prefixCompletions.isNotEmpty()) prefixCompletions.sumOf { it.score } else 0.0
+        val prefixOverrideMinFreq =
+            if (prefixMass > 0.0) maxOf(PREFIX_OVERRIDE_MIN_FREQ, (prefixMass * PREFIX_OVERRIDE_RATIO).toLong()) else 0L
+        val overrideMinFreq = maxOf(prefixOverrideMinFreq, pluralOverrideMinFreq)
+        if (overrideMinFreq > maxEntryFrequency) return emptyList()
+
         val scores = HashMap<String, Candidate>()
-        for ((variant, weight) in prefixVariants(normalized)) {
-            val entry = exact[variant] ?: continue
-            if (entry.hidden || entry.normalized == normalized) continue
+
+        fun considerEntry(
+            entry: Entry,
+            weight: Double,
+            variantLength: Int,
+        ): Boolean {
+            if (entry.hidden || entry.normalized == normalized) return false
+            if (overrideMinFreq > 0L &&
+                (variantLength != normalized.length || entry.frequency < overrideMinFreq)
+            ) {
+                return false
+            }
             val score = entry.frequency * weight
-            if (score < 300.0 || midWord(normalized, entry)) continue
+            if (score < 300.0 || midWord(normalized, entry)) return false
             val old = scores[entry.original]
             if (old == null || score > old.score) scores[entry.original] = Candidate(entry.original, score)
+            return true
+        }
+
+        val variants = if (overrideMinFreq > 0L) equalLengthVariants(normalized) else prefixVariants(normalized)
+        for ((variant, weight) in variants) {
+            val entry = exact[variant]
+            val added = entry != null && considerEntry(entry, weight, variant.length)
+            // Only fall back to a homograph contraction (e.g. ita -> its blocked by italian/italy, rescue it's)
+            // when the uncontracted entry itself was blocked by midWord, so clear words like were/its never tie.
+            if (!added && entry != null && variant.length == normalized.length) {
+                val hint = language.contractionHints[variant]
+                if (hint != null) {
+                    exact[hint.lowercase(Locale.ROOT)]?.let { considerEntry(it, weight, variant.length) }
+                }
+            }
+        }
+        // High-frequency 4-letter words missing one interior letter (tht -> that, fom -> from, wth -> with).
+        if (normalized.length == 3) {
+            val minInteriorFreq = maxOf(INTERIOR_OMISSION_MIN_FREQ, totalFrequency / 6_000L)
+            val buf = CharArray(4)
+            for (i in 1..2) {
+                normalized.toCharArray(buf, 0, 0, i)
+                normalized.toCharArray(buf, i + 1, i, 3)
+                for (c in language.alphabet) {
+                    buf[i] = c
+                    val entry = exact[String(buf, 0, 4)] ?: continue
+                    if (entry.hidden || entry.frequency < minInteriorFreq || midWord(normalized, entry)) continue
+                    val score = entry.frequency * INTERIOR_OMISSION_WEIGHT
+                    val old = scores[entry.original]
+                    if (old == null || score > old.score) scores[entry.original] = Candidate(entry.original, score)
+                }
+            }
         }
         return java.util.Collections.unmodifiableList(scores.values.sortedByDescending { it.score }.take(12))
+    }
+
+    /**
+     * Rare/obscure Latin words that are 1 QWERTY-adjacent substitution away from an overwhelmingly common
+     * word (hou -> you, ans -> and, ger -> get, ti -> to). Used only when physical tap evidence leans
+     * strongly onto the neighbor key.
+     */
+    internal fun rareWordAdjacentOptions(word: String): List<Candidate> {
+        if (language.script != Script.LATIN || word.length !in 2..32) return emptyList()
+        if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return emptyList()
+        val normalized = normalize(word, language) ?: return emptyList()
+        if (normalized in language.keepAsTyped || normalized in language.contractions || normalized in language.confusions) {
+            return emptyList()
+        }
+        val typedFreq = exact[normalized]?.frequency ?: 0L
+        val maxTyped = if (normalized.length == 2) RARE_TWO_LETTER_MAX_FREQ else RARE_REAL_WORD_MAX_FREQ
+        if (normalized.length >= 3 && typedFreq !in 1L..maxTyped) return emptyList()
+        if (normalized.length == 2 && typedFreq > maxTyped) return emptyList()
+        val minTargetFreq = if (normalized.length == 2) RARE_TWO_LETTER_TARGET_MIN_FREQ else RARE_REAL_WORD_TARGET_MIN_FREQ
+        val minRatio = if (normalized.length == 2) RARE_TWO_LETTER_RATIO else RARE_REAL_WORD_RATIO
+        val requiredFreq = maxOf(minTargetFreq, maxOf(typedFreq, 1L) * minRatio)
+
+        val scores = HashMap<String, Candidate>()
+        val buf = normalized.toCharArray()
+        for (i in buf.indices) {
+            val orig = buf[i]
+            val paired = language.letterPairs[orig]
+            for (c in language.alphabet) {
+                if (c == orig || (!language.adjacent(orig, c) && c != paired)) continue
+                buf[i] = c
+                val entry = exact[String(buf)] ?: continue
+                if (entry.hidden || entry.frequency < requiredFreq) continue
+                val weight = if (c == paired && !language.adjacent(orig, c)) 0.85 else language.typoWeight(orig, c)
+                val score = entry.frequency * weight
+                val old = scores[entry.original]
+                if (old == null || score > old.score) scores[entry.original] = Candidate(entry.original, score)
+            }
+            buf[i] = orig
+        }
+        return scores.values.sortedByDescending { it.score }.take(6)
+    }
+
+    /**
+     * True when an unknown Latin word is 1 plausible keyboard slip (adjacent sub, transposition, or
+     * double/undouble) from a top common word, so passive learning on Space will not immunize typos
+     * like yiu/yiur/nkt/thry unless explicitly confirmed by tapping the strip or confirming an undo.
+     */
+    fun hasLikelyTypoTarget(word: String): Boolean {
+        if (language.script != Script.LATIN || word.length !in 3..32) return false
+        if (word.any { !it.isLetter() } || word.drop(1).any { it.isUpperCase() }) return false
+        val normalized = normalize(word, language) ?: return false
+        if (normalized in language.keepAsTyped || normalized in language.contractions || exact.containsKey(normalized)) {
+            return false
+        }
+        val pluralStemFreq = knownPluralStemFreq(normalized)
+        val minFreq =
+            if (pluralStemFreq != null) {
+                maxOf(PLURAL_OVERRIDE_MIN_FREQ, pluralStemFreq * PLURAL_OVERRIDE_RATIO)
+            } else {
+                maxOf(LIKELY_TYPO_TARGET_MIN_FREQ, totalFrequency / 14_000L)
+            }
+        if (minFreq > maxEntryFrequency) return false
+
+        fun hits(candidate: String): Boolean {
+            val entry = exact[candidate]
+            if (entry != null && !entry.hidden && entry.frequency >= minFreq) return true
+            val contracted = language.contractions[candidate] ?: language.contractionHints[candidate] ?: return false
+            val contractedEntry = exact[contracted.lowercase(Locale.ROOT)] ?: return false
+            return !contractedEntry.hidden && contractedEntry.frequency >= minFreq
+        }
+
+        val n = normalized.length
+        val buf = CharArray(n + 1)
+        normalized.toCharArray(buf, 0, 0, n)
+        for (i in 0 until n - 1) {
+            val a = buf[i]
+            val b = buf[i + 1]
+            if (a != b) {
+                buf[i] = b
+                buf[i + 1] = a
+                if (hits(String(buf, 0, n))) return true
+                buf[i] = a
+                buf[i + 1] = b
+            }
+        }
+        for (i in 0 until n) {
+            val orig = buf[i]
+            val paired = language.letterPairs[orig]
+            for (c in language.alphabet) {
+                if (c != orig && (language.adjacent(orig, c) || c == paired)) {
+                    buf[i] = c
+                    if (hits(String(buf, 0, n))) return true
+                }
+            }
+            buf[i] = orig
+        }
+        for (i in 0 until n) {
+            normalized.toCharArray(buf, 0, 0, i + 1)
+            buf[i + 1] = normalized[i]
+            if (i + 1 < n) normalized.toCharArray(buf, i + 2, i + 1, n)
+            if (hits(String(buf, 0, n + 1))) return true
+        }
+        if (n >= 4) {
+            for (i in 0 until n) {
+                val stray =
+                    (i > 0 && (normalized[i - 1] == normalized[i] || language.adjacent(normalized[i - 1], normalized[i]))) ||
+                        (i + 1 < n && (normalized[i + 1] == normalized[i] || language.adjacent(normalized[i + 1], normalized[i])))
+                if (!stray) continue
+                if (i > 0) normalized.toCharArray(buf, 0, 0, i)
+                if (i + 1 < n) normalized.toCharArray(buf, i, i + 1, n)
+                if (hits(String(buf, 0, n - 1))) return true
+            }
+        }
+        return false
+    }
+
+    /** Normalized next-letter frequency shares after [prefix] for subtle tap-time key gravity. */
+    fun nextLetterWeights(
+        prefix: String,
+        dialect: Boolean,
+    ): Map<Char, Float> {
+        if (prefix.isEmpty() || prefix.length > 24) return emptyMap()
+        val normalizedPrefix = normalize(prefix, language) ?: return emptyMap()
+        if (normalizedPrefix.isEmpty()) return emptyMap()
+        val nextIndex = normalizedPrefix.length
+        val counts = HashMap<Char, Long>(16)
+        var total = 0L
+
+        if (normalizedPrefix.length <= 3) {
+            val cached = shortPrefixes[normalizedPrefix] ?: return emptyMap()
+            for (entry in cached) {
+                if ((!dialect && entry.isDialectOnly) || entry.hidden) continue
+                if (entry.normalized.length <= nextIndex) continue
+                val next = entry.normalized[nextIndex]
+                counts[next] = (counts[next] ?: 0L) + entry.frequency
+                total += entry.frequency
+            }
+        } else {
+            var low = 0
+            var high = entries.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                if (entries[mid].normalized < normalizedPrefix) low = mid + 1 else high = mid
+            }
+            var index = low
+            var scanned = 0
+            while (index < entries.size && scanned < 64) {
+                val entry = entries[index++]
+                scanned++
+                if (!entry.normalized.startsWith(normalizedPrefix)) break
+                if ((!dialect && entry.isDialectOnly) || entry.hidden) continue
+                if (entry.normalized.length <= nextIndex) continue
+                val next = entry.normalized[nextIndex]
+                counts[next] = (counts[next] ?: 0L) + entry.frequency
+                total += entry.frequency
+            }
+        }
+        if (total < NEXT_LETTER_MIN_MASS || counts.isEmpty()) return emptyMap()
+        val out = HashMap<Char, Float>(counts.size * 2)
+        val denom = total.toFloat()
+        for ((ch, freq) in counts) {
+            out[ch] = freq.toFloat() / denom
+        }
+        return out
     }
 
     internal enum class EditTier {
@@ -835,19 +1117,22 @@ class WordDictionary private constructor(
     /** Suggest-only fix for KNOWN rare words, else null. */
     fun likelyIntended(word: String): String? {
         if (language.script == Script.ARABIC) return arabicIntended(word)
-        if (word.length < 4 || word.length > 32) return null
+        if (word.length < 3 || word.length > 32) return null
         if (word.drop(1).any { it.isUpperCase() }) return null
         val lower = word.lowercase(Locale.ROOT)
         val typedEntry = exact[lower] ?: return null
         val typedFreq = typedEntry.frequency
         if (typedFreq !in 1L..999L) return null
+        val minRatio = if (word.length == 3) 500L else 300L
+        val minTargetFreq = if (word.length == 3) 100_000L else 0L
 
         var bestTarget: Entry? = null
         var bestFreq = 0L
 
         fun check(cand: String) {
             val entry = exact[cand] ?: return
-            if (entry.frequency >= 300 * typedFreq && entry.frequency > bestFreq) {
+            if (entry.frequency >= minTargetFreq && entry.frequency >= minRatio * typedFreq && entry.frequency > bestFreq) {
+                if (word.length == 3 && midWord(lower, entry)) return
                 bestFreq = entry.frequency
                 bestTarget = entry
             }
@@ -866,12 +1151,14 @@ class WordDictionary private constructor(
                 }
             }
         }
-        for (i in 0 until n) {
-            check(lower.substring(0, i) + lower[i] + lower.substring(i))
-        }
-        for (i in 0 until n - 1) {
-            if (lower[i] == lower[i + 1]) {
-                check(lower.substring(0, i) + lower.substring(i + 1))
+        if (n >= 4) {
+            for (i in 0 until n) {
+                check(lower.substring(0, i) + lower[i] + lower.substring(i))
+            }
+            for (i in 0 until n - 1) {
+                if (lower[i] == lower[i + 1]) {
+                    check(lower.substring(0, i) + lower.substring(i + 1))
+                }
             }
         }
 
@@ -1061,16 +1348,33 @@ class WordDictionary private constructor(
         return result
     }
 
-    /** A common short/substituted reading cannot disprove an observed missing/displaced-letter reading. */
+    /** A common short/substituted reading cannot disprove a competitive missing/displaced-letter reading. */
     fun hasCompetingReading(
         word: String,
         candidate: String,
-    ): Boolean =
-        (candidate.length <= word.length && manualAlternatives(word).any { it.word != candidate }) ||
-            (
-                language.script == Script.LATIN && word.length >= 5 && candidate.length < word.length &&
-                    complete(word, 1, dialect = false, includeAliases = false).any { it.word.length > word.length }
-            )
+    ): Boolean {
+        if (candidate.length < word.length) {
+            if (manualAlternatives(word).any { it.word != candidate }) return true
+            if (language.script == Script.LATIN && word.length >= 5 &&
+                complete(word, 1, dialect = false, includeAliases = false).any { it.word.length > word.length }
+            ) {
+                return true
+            }
+            return false
+        }
+        if (candidate.length == word.length) {
+            val candFreq = frequency(candidate)
+            return manualAlternatives(word).any { alt ->
+                alt.word != candidate &&
+                    (
+                        alt.word in language.supplementalWords ||
+                            candFreq < COMPETING_ALT_OVERRIDE_MIN_FREQ ||
+                            alt.score * COMPETING_ALT_RATIO >= candFreq
+                    )
+            }
+        }
+        return false
+    }
 
     private val alternativeCache =
         object : LinkedHashMap<String, List<Candidate>>(64, 0.75f, true) {
@@ -1097,20 +1401,21 @@ class WordDictionary private constructor(
                 it.word.length > normalized.length && (it.score >= 300.0 || it.word in language.supplementalWords)
             }
 
+    /** Regular plural stem frequency if [normalized] looks like a regular plural of a listed word, else null. */
+    private fun knownPluralStemFreq(normalized: String): Long? {
+        if (normalized.length < 4 || !normalized.endsWith('s') || normalized.endsWith("ss")) return null
+        exact[normalized.dropLast(1)]?.let { return it.frequency }
+        if (normalized.endsWith("es")) exact[normalized.dropLast(2)]?.let { return it.frequency }
+        if (language.foldDiacritics) {
+            if (normalized.endsWith("ces")) exact[normalized.dropLast(3) + "z"]?.let { return it.frequency }
+        } else {
+            if (normalized.endsWith("ies")) exact[normalized.dropLast(3) + "y"]?.let { return it.frequency }
+        }
+        return null
+    }
+
     /** A regular plural of a listed word (sprints, regressions, nodes): valid even when the list lacks it. */
-    private fun knownPlural(normalized: String): Boolean =
-        normalized.length >= 4 &&
-            normalized.endsWith('s') &&
-            !normalized.endsWith("ss") &&
-            (
-                exact.containsKey(normalized.dropLast(1)) ||
-                    (normalized.endsWith("es") && exact.containsKey(normalized.dropLast(2))) ||
-                    if (language.foldDiacritics) {
-                        normalized.endsWith("ces") && exact.containsKey(normalized.dropLast(3) + "z")
-                    } else {
-                        normalized.endsWith("ies") && exact.containsKey(normalized.dropLast(3) + "y")
-                    }
-            )
+    private fun knownPlural(normalized: String): Boolean = knownPluralStemFreq(normalized) != null
 
     private inline fun forEachRestrictedEdit(
         word: String,
@@ -1738,6 +2043,22 @@ class WordDictionary private constructor(
         private const val SPLIT_MIN_SHORT = 100_000L
         private const val SPLIT_MIN_SINGLE = 1_000_000L
         private const val SPLIT_WHOLE_RATIO = 50L
+        private const val PREFIX_OVERRIDE_MIN_FREQ = 100_000L
+        private const val PREFIX_OVERRIDE_RATIO = 120.0
+        private const val PLURAL_OVERRIDE_MIN_FREQ = 200_000L
+        private const val PLURAL_OVERRIDE_RATIO = 250L
+        private const val INTERIOR_OMISSION_MIN_FREQ = 100_000L
+        private const val INTERIOR_OMISSION_WEIGHT = 0.25
+        private const val COMPETING_ALT_OVERRIDE_MIN_FREQ = 100_000L
+        private const val COMPETING_ALT_RATIO = 100.0
+        private const val LIKELY_TYPO_TARGET_MIN_FREQ = 50_000L
+        private const val NEXT_LETTER_MIN_MASS = 1_000L
+        private const val RARE_REAL_WORD_MAX_FREQ = 1_500L
+        private const val RARE_REAL_WORD_TARGET_MIN_FREQ = 50_000L
+        private const val RARE_REAL_WORD_RATIO = 200L
+        private const val RARE_TWO_LETTER_MAX_FREQ = 4_000L
+        private const val RARE_TWO_LETTER_TARGET_MIN_FREQ = 500_000L
+        private const val RARE_TWO_LETTER_RATIO = 500L
         private val VOWELS = setOf('a', 'e', 'i', 'o', 'u')
         private val VOWELS_Y = setOf('a', 'e', 'i', 'o', 'u', 'y')
 

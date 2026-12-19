@@ -213,7 +213,7 @@ internal fun runAgent(
                         val ch = value.substring(i, end)
                         i = end
                         when (ch) {
-                            "\n" -> press("⏎") { editor.enter().let { null } }
+                            "\n" -> press("⏎") { editor.enter() }
                             "\b" -> press("⌫") { editor.backspace() }
                             else -> press(if (ch == " ") "␣" else ch) { editor.type(ch) }
                         }
@@ -227,7 +227,7 @@ internal fun runAgent(
                     repeat(times) {
                         when (key) {
                             "backspace" -> press("⌫") { editor.backspace() }
-                            "enter" -> press("⏎") { editor.enter().let { null } }
+                            "enter" -> press("⏎") { editor.enter() }
                             "space" -> press("␣") { editor.type(" ") }
                             else -> throw IllegalArgumentException("unknown key \"$key\"; use backspace, enter or space")
                         }
