@@ -110,13 +110,9 @@ class ClipboardPanel(
             if (cachedClips.isNotEmpty()) onSearch()
         }
     private val manageButton =
-        ui
-            .button(context.getString(R.string.clip_manage)) {
-                if (cachedClips.isNotEmpty()) enterManageMode()
-            }.apply {
-                val inset = ui.dp(Tokens.SPACE_1)
-                background = InsetDrawable(ui.ripple(ui.surface), inset, inset, inset, inset)
-            }
+        ui.icon(R.drawable.ic_checklist, context.getString(R.string.clip_manage)) {
+            if (cachedClips.isNotEmpty()) enterManageMode()
+        }
     private val clearButton =
         ui.icon(R.drawable.ic_delete_sweep, context.getString(R.string.clip_clear_unpinned_a11y)) {
             onClearTapped()
@@ -610,33 +606,15 @@ class ClipboardPanel(
                 ellipsize = TextUtils.TruncateAt.END
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-        val primaryMeta =
-            ui
-                .label(
-                    if (clip.pinned) context.getString(R.string.clip_badge_pinned) else formatRelativeTime(clip.time),
-                    Tokens.TEXT_CAPTION,
-                    !clip.pinned,
-                ).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    if (clip.pinned) {
-                        setTextColor(ui.accentInk)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    }
-                }
         val metaRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(primaryMeta, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 if (hintText.isNotEmpty()) {
                     addView(
                         hintView,
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            marginStart = ui.dp(Tokens.SPACE_1)
-                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
                     )
                 }
                 addView(
@@ -655,6 +633,29 @@ class ClipboardPanel(
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+        val bodyRow =
+            if (clip.pinned) {
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    isBaselineAligned = false
+                    addView(bodyView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(
+                        ImageView(context).apply {
+                            setImageResource(R.drawable.ic_push_pin_fill1)
+                            imageTintList = ColorStateList.valueOf(ui.accentInk)
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        },
+                        LinearLayout.LayoutParams(ui.dp(Tokens.ICON_BADGE), ui.dp(Tokens.ICON_BADGE)).apply {
+                            marginStart = ui.dp(Tokens.SPACE_1)
+                            topMargin = ui.dp(Tokens.SPACE_1)
+                        },
+                    )
+                }
+            } else {
+                bodyView
+            }
 
         val card =
             LinearLayout(context).apply {
@@ -669,7 +670,7 @@ class ClipboardPanel(
                     ui.dp(Tokens.SPACE_2),
                 )
                 addView(
-                    bodyView,
+                    bodyRow,
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
                 )
                 addView(
@@ -690,6 +691,7 @@ class ClipboardPanel(
             card.background = cardBackground(clip.pinned, selected)
             checkBadge.visibility = if (selected) View.VISIBLE else View.GONE
             hintView.visibility = if (!selected && hintText.isNotEmpty()) View.VISIBLE else View.GONE
+            metaRow.visibility = if (selected || hintText.isNotEmpty()) View.VISIBLE else View.GONE
             val snippet = preview.take(80)
             card.contentDescription =
                 if (managing) {
