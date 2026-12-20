@@ -569,6 +569,7 @@ class ClipboardPanel(
             val row =
                 LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
+                    isBaselineAligned = false
                 }
             row.addView(bubble(pair[0]), LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             row.addView(View(context), LinearLayout.LayoutParams(gap, 1))
@@ -662,7 +663,11 @@ class ClipboardPanel(
                 )
                 addView(
                     bodyView,
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+                )
+                addView(
+                    View(context),
+                    LinearLayout.LayoutParams(0, 0, 1f),
                 )
                 addView(
                     metaRow,

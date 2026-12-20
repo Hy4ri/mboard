@@ -129,7 +129,7 @@ class MboardService : InputMethodService() {
     private lateinit var input: InputController
     private var privateSession = false
     private var privateSessionPackage: String? = null
-    private var lastClipStamp = 0L
+    private var lastClipStamp = -1L
     private var fieldPolicy = SuggestionPolicy.classify(0)
     private val appPrivate get() = fieldPolicy.noPersonalizedLearning
     private val historyPaused get() = privateSession || fieldPolicy.password || appPrivate
@@ -315,8 +315,7 @@ class MboardService : InputMethodService() {
 
     private fun markCurrentClipSeen() {
         try {
-            val stamp = clipboard.primaryClipDescription?.timestamp ?: return
-            if (stamp != 0L) lastClipStamp = stamp
+            lastClipStamp = clipboard.primaryClipDescription?.timestamp ?: return
         } catch (_: SecurityException) {
             // Clipboard metadata may not be accessible while unfocused.
         }
